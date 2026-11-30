@@ -81,26 +81,21 @@ Não há vencedor presumido: precisão, robustez e tempo serão medidos nas mesm
 - **Artigo:** Rother, C.; Kolmogorov, V.; Blake, A. (2004). *GrabCut: Interactive Foreground Extraction Using Iterated Graph Cuts*.
 - **DOI:** https://doi.org/10.1145/1015706.1015720
 
-### 3.2 Closed-Form Matting
+### 3.2 Minimum Barrier Saliency (MBS)
 
-- **Tipo:** *image matting* clássico baseado em um modelo local de cores e na solução de um sistema linear para estimar uma máscara alfa.
-- **Funcionamento:** a partir de restrições de primeiro plano e fundo, como uma *trimap*, calcula valores contínuos de opacidade para os pixels.
-- **Interesse no estudo:** avaliar a extração de contornos finos e transições parciais, que não são naturalmente representadas por máscaras binárias.
-- **Limitações a testar:** necessidade de restrições iniciais de primeiro plano/fundo, custo computacional e qualidade da trimap.
-- **Artigo principal:** Levin, A.; Lischinski, D.; Weiss, Y. (2008). *A Closed-Form Solution to Natural Image Matting* (IEEE TPAMI).
-- **DOI:** https://doi.org/10.1109/TPAMI.2007.1177
-- **Versão anterior:** CVPR 2006 — https://doi.org/10.1109/CVPR.2006.18
+- **Tipo.** Detecção clássica de objetos salientes, baseada na transformação de distância de barreira mínima (*Minimum Barrier Distance*, MBD).
+- **Funcionamento.** Estima a separação dos pixels em relação à borda da imagem pelo menor intervalo de valores de cor ao longo de caminhos até a borda. A formulação do artigo usa a aproximação FastMBD e combina essa distância com pistas da aparência do fundo. O mapa contínuo de saliência será convertido em máscara inicial com uma regra fixada previamente.
+- **Interesse no estudo.** Comparar uma abordagem de saliência baseada em cor e conectividade com os modelos de cor e cortes em grafos do GrabCut.
+- **Limitações a testar.** Uma região saliente pode pertencer a outro objeto. A hipótese de fundo na borda pode prejudicar retratos que tocam os limites da imagem. A saída é saliência, com semântica distinta de opacidade.
+- **Referência.** Zhang, J., Sclaroff, S., Lin, Z., Shen, X., Price, B. e Měch, R. (2015). *Minimum Barrier Salient Object Detection at 80 FPS*. ICCV, pp. 1404–1412. [DOI 10.1109/ICCV.2015.165](https://doi.org/10.1109/ICCV.2015.165) · [Artigo](https://openaccess.thecvf.com/content_iccv_2015/papers/Zhang_Minimum_Barrier_Salient_ICCV_2015_paper.pdf)
 
-**Comparação direta — GrabCut × Closed-Form Matting**
+### 3.3 Closed-Form Matting como pós-processamento complementar
 
-| Aspecto | GrabCut | Closed-Form Matting |
-|---|---|---|
-| Problema principal | Separar objeto e fundo | Estimar opacidade/transparência do primeiro plano |
-| Saída nativa | Máscara de segmentação, em geral binária | Máscara alfa contínua |
-| Inicialização | Retângulo ou máscara de rótulos | Restrições/trimap |
-| Principal interesse | Delimitação global da pessoa | Qualidade das transições e dos contornos |
+O Closed-Form Matting estima opacidade contínua a partir da imagem e de restrições de primeiro plano e fundo em uma *trimap*, usando um modelo local de cor e a solução de um sistema linear. O adaptador PyMatting preservado recebe uma trimap externa. No novo protocolo, a trimap será derivada de uma máscara prevista por GrabCut ou MBS.
 
-**Cuidados:** esses métodos não resolvem exatamente a mesma tarefa. Para compará-los, serão necessárias métricas de segmentação binária e, quando houver referências alfa, métricas de *matting*. A inicialização deverá ser automática e **não poderá usar a máscara verdadeira** das imagens de teste.
+**Histórico da seleção.** O Closed-Form Matting foi inicialmente selecionado como segundo método clássico independente. A avaliação técnica da trimap automática mostrou sementes incorretas em fundos complexos e em retratos que tocavam a borda. A revisão seleciona o MBS como segundo método principal e mantém o Closed-Form Matting como refinamento opcional dos dois clássicos. O desempenho desse arranjo permanece uma questão experimental.
+
+**Referência.** Levin, A., Lischinski, D. e Weiss, Y. (2008). *A Closed-Form Solution to Natural Image Matting*. IEEE TPAMI. [DOI 10.1109/TPAMI.2007.1177](https://doi.org/10.1109/TPAMI.2007.1177) · [Versão CVPR 2006](https://doi.org/10.1109/CVPR.2006.18)
 
 ## 4. Remoção de fundo — aprendizado profundo
 
@@ -152,14 +147,14 @@ Além dos oito métodos, serão comparadas **duas estratégias geométricas**, q
 |---|---|---|---|
 | Detecção facial | Clássica | Viola–Jones | HOG + SVM |
 | Detecção facial | Aprendizado profundo | YuNet | SCRFD |
-| Remoção de fundo / matting | Clássica | GrabCut | Closed-Form Matting |
+| Remoção de fundo / matting | Clássica | GrabCut | Minimum Barrier Saliency (MBS) |
 | Remoção de fundo / matting | Aprendizado profundo | MODNet | BiRefNet Portrait |
 
 ## 7. Regras para as próximas etapas
 
 - Fixar e documentar a **implementação exata**, versão, pesos e parâmetros de cada método.
 - Confirmar licenças de código e de pesos antes de redistribuí-los.
-- Evitar tratamento privilegiado de métodos que exijam inicialização (GrabCut e Closed-Form Matting): anotações de referência servem apenas para avaliação.
+- Usar inicialização automática no GrabCut e gerar a trimap de refinamento somente a partir da predição inicial. As anotações de referência servem apenas para avaliação.
 - Separar métricas de **detecção**, **segmentação binária**, **matting alfa** e **desempenho computacional**.
 - Usar conjuntos de validação para escolhas de parâmetros e reservar as imagens de teste para a avaliação final.
 - Relatar falhas de detecção, falhas de processamento e tempo/memória, não apenas os casos bem-sucedidos.
@@ -190,17 +185,13 @@ Esta seção define **ajustes metodológicos necessários antes dos experimentos
 
 **Comparação principal:** taxa de detecção/recall, precisão, IoU das caixas, erro do centro facial e tempo por imagem. Em imagens com várias faces, usar um critério de correspondência consistente entre detecções e anotações. A comparação de desempenho deve registrar o tempo de pré-processamento, inferência e pós-processamento, além do tempo total.
 
-### 8.3 Remoção de fundo: GrabCut × Closed-Form Matting
+### 8.3 Remoção de fundo clássica com e sem refinamento
 
-Esses métodos precisam de **informações iniciais diferentes**. O experimento principal será **totalmente automático**, sem intervenção humana por imagem e sem consultar a máscara de referência para gerar entradas auxiliares.
-
-- **GrabCut:** gerar automaticamente uma região inicial ou máscara com rótulos de fundo provável/definido e primeiro plano provável/definido. Fixar a heurística, o número de iterações e os parâmetros por meio da validação. Guardar a inicialização produzida para auditoria.
-- **Closed-Form Matting:** gerar automaticamente uma *trimap* com regiões de primeiro plano, fundo e área desconhecida. Registrar o algoritmo que gera a trimap, largura da região desconhecida e parâmetros do solucionador. Nunca construir a trimap a partir da máscara alfa de referência do conjunto de teste.
-- **Origem da informação auxiliar:** quando possível, derivar inicializações de uma **mesma fonte automática de pistas** (por exemplo, posição/região estimada da pessoa), sem exigir que as estruturas finais sejam idênticas. Registrar o custo dessas pistas.
-- **Dependência entre métodos:** evitar usar a saída final do GrabCut como trimap do Closed-Form Matting na comparação principal, pois isso tornaria o segundo método dependente do primeiro. Se essa combinação for interessante, avaliá-la em um experimento **separado de pipeline**.
-- **Duas avaliações distintas:** (a) comparação end-to-end incluindo a geração automática das inicializações e (b) estudo de sensibilidade à qualidade das inicializações, mantendo as condições controladas e devidamente identificadas.
-
-**Cuidado interpretativo:** GrabCut é primariamente uma segmentação binária; Closed-Form Matting estima uma máscara alfa. Compará-los apenas por IoU descartaria parte do objetivo do matting. Para uma comparação binária, aplicar um limiar fixo e comum aos mapas contínuos, definido previamente; para métricas alfa, usar apenas saídas com interpretação de alfa e dados de referência apropriados.
+- **Execução independente.** Comparar GrabCut e MBS nas mesmas imagens. Guardar a inicialização do GrabCut, o mapa de saliência do MBS e as máscaras iniciais para auditoria.
+- **Refinamento pareado.** Usar a mesma máscara inicial de cada método na condição sem refinamento e como origem da trimap na condição refinada. Comparar GrabCut + Closed-Form Matting e MBS + Closed-Form Matting com os resultados iniciais correspondentes.
+- **Trimap automática.** Usar a máscara erodida como primeiro plano certo, o complemento da máscara dilatada como fundo certo e a faixa entre essas regiões como desconhecida. Manter regiões ambíguas como desconhecidas mesmo quando ultrapassarem a faixa nominal. A regra de incerteza, o elemento estruturante e a largura da faixa devem ser fixados no PPM-100. As referências ficam reservadas à avaliação.
+- **Hipótese.** Uma segmentação inicial menos rígida no contorno pode preservar regiões onde o Closed-Form Matting estime a transparência. Investigar essa hipótese medindo ganhos, perdas e custo adicional. O refinamento pode corrigir pequenas imprecisões locais. Regiões inteiras da pessoa que ficaram fora da região desconhecida podem permanecer ausentes, sobretudo quando foram fixadas como fundo certo.
+- **Modelos independentes.** MODNet e BiRefNet Portrait mantêm suas próprias saídas em todas as comparações.
 
 ### 8.4 Remoção de fundo por IA: MODNet × BiRefNet Portrait
 
@@ -248,7 +239,8 @@ Regras:
 - [ ] Definir contratos únicos para caixas faciais, máscaras, metadados e falhas.
 - [ ] Fixar versões, checkpoints, licenças e parâmetros dos oito métodos.
 - [ ] Implementar e testar gerador automático de inicialização GrabCut.
-- [ ] Implementar e testar gerador automático de trimap para Closed-Form Matting.
+- [ ] Implementar e testar o MBS e a conversão do mapa de saliência em máscara inicial.
+- [ ] Implementar e testar a geração de trimaps morfológicas para refinamento de GrabCut e MBS.
 - [ ] Definir padronização de resolução, coordenadas e limiares de binarização.
 - [ ] Implementar máscaras de validade para *padding* e recorte.
 - [ ] Garantir sincronização das transformações aplicadas às máscaras de referência.

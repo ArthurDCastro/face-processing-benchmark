@@ -1,0 +1,13 @@
+schema_version: 2
+kind: method
+method_id: modnet
+parameters:
+  source_path: models/checkpoints/modnet-source
+  weights_path: models/checkpoints/modnet_photographic_portrait_matting.ckpt
+  weights_sha256: null # Set a trusted digest to enforce the exact checkpoint.
+  device: auto
+  reference_size: 512
+  resize_strategy: official # The alternative long_side fits the longer side to reference_size.
+  mean: [0.5, 0.5, 0.5] # RGB
+  std: [0.5, 0.5, 0.5] # RGB
+  output_dir: results/modnet

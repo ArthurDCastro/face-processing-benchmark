@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from typing import Literal
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -40,3 +41,23 @@ class ImageAlignmentResult:
     @property
     def padding_area_fraction(self) -> float:
         return self.padding_area_px / self.valid_mask.size
+
+
+@dataclass(frozen=True)
+class PersonSegmentationResult:
+    """Foreground mask in source coordinates and end-to-end stage timings.
+
+    A binary mask uses uint8 values 0 and 1. An alpha mask uses float32
+    values in [0, 1]. A failed call has no output mask. Timings for stages
+    that were never reached are None.
+    """
+
+    mask: NDArray[np.uint8] | NDArray[np.float32] | None
+    status: Literal["ok", "error"]
+    total_ms: float
+    preprocess_ms: float | None = None
+    initialization_ms: float | None = None
+    inference_ms: float | None = None
+    postprocess_ms: float | None = None
+    error_reason: str | None = None
+    failure_stage: str | None = None

@@ -6,10 +6,29 @@ config_files:
   datasets: configs/datasets.yaml
   methods: configs/methods.yaml
 modes:
-  technical_validation: {dataset_id: ppm100, allow_parameter_adjustment: true}
+  technical_validation:
+    dataset_id: ppm100
+    manifest: datasets/ppm100/processed/test_samples.csv
+    allow_parameter_adjustment: true
+  full_development: {dataset_id: ppm100, allow_parameter_adjustment: true}
   final_evaluation: {dataset_id: p3m500np, allow_parameter_adjustment: false}
-method_ids: [grabcut, closed_form_matting, modnet, birefnet_portrait]
+method_ids: [grabcut, mbs, modnet, birefnet_portrait]
+configurations:
+  grabcut: {method_id: grabcut}
+  grabcut_closed_form_matting: {method_id: grabcut, refiner_id: closed_form_matting}
+  mbs: {method_id: mbs}
+  mbs_closed_form_matting: {method_id: mbs, refiner_id: closed_form_matting}
+  modnet: {method_id: modnet}
+  birefnet_portrait: {method_id: birefnet_portrait}
 input_geometry: original
+classical_refinement:
+  enabled: true # Run paired baseline and refined conditions for both classical methods.
+  trimap:
+    strategy: ellipse
+    erosion_kernel_size: 3
+    dilation_kernel_size: 3
+    unknown_band_radius_px: 4 # Added to each kernel radius in original-image pixels.
+  development_boundary_tolerance_px: 2 # PPM-100 comparison only.
 scenarios:
   E2-S1:
     purpose: quality
@@ -20,12 +39,13 @@ scenarios:
 evaluation:
   metrics_from: common.policies.segmentation.metrics
   primary_region: original_image
+  final_boundary_tolerance_px: null # Freeze on the development set before final evaluation.
   stratification_rules: null # TODO: Define reproducible strata if T2.3 is included.
 outputs:
   per_sample:
     file: per_image.csv
-    row_key: [image_id, method]
-    columns: [image_id, method, dataset, image_width, image_height, internal_width, internal_height, resize, output_resampling, iou, dice, boundary_f1, sad, mse, mae, output_semantics, preprocess_ms, auxiliary_ms, inference_ms, postprocess_ms, total_ms, peak_ram_mb, peak_vram_mb, status, error_reason, checkpoint_id, config_hash]
-  summary: summary.csv
+    row_key: [image_id, method, configuration_id]
+  paired_deltas: paired_deltas.csv
+  summary: summary.json
   tables: [T2.1, T2.2, T2.3, T2.4]
   figures: [G2.1, G2.2, G2.3, G2.4, G2.5, G2.6]

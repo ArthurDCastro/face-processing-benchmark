@@ -79,68 +79,97 @@ methods:
     name: GrabCut
     task: background_removal
     type: classical
-    implementation: {candidate: cv2.grabCut, status: planned}
+    implementation: {candidate: cv2.grabCut, status: implemented}
     parameters:
-      iterations: null # TODO: Fix the iteration count in technical validation.
-      resolution_policy: null # TODO: Confirm internal sizing and mask restoration.
+      iterations: 5 # Initial setting for technical validation.
+      resolution_policy:
+        max_side_px: 1024 # Limit graph size on large portraits. Null uses native size.
+        mask_restoration: nearest_neighbor
       initialization:
         automatic: true
         deterministic: true
         reference_mask_access: false
-        rule: null # TODO: Define the image-derived cues and initialization parameters.
+        rule: border_and_center_prior
         record_for_audit: true
+        border_fraction: 0.02 # Definite background inset per axis.
+        foreground_inset_fraction_xy: [0.15, 0.08] # Probable foreground inset.
     output:
       semantics: binary_mask
       conversion: foreground_labels_to_binary_0_1
       alpha_evaluation: label_as_binary_0_1_approximation
-  closed_form_matting:
-    name: Closed-Form Matting
+  mbs:
+    name: Minimum Barrier Saliency
     task: background_removal
     type: classical
     implementation:
-      status: planned
-      candidate: null # TODO: Select and pin the implementation.
+      candidate: dlib.min_barrier_distance
+      status: implemented
+      reference: https://doi.org/10.1109/ICCV.2015.165
     parameters:
-      solver: null # TODO: Fix the solver and its parameters.
-      resolution_policy: null # TODO: Confirm internal sizing and alpha restoration.
-      trimap:
-        automatic: true
-        deterministic: true
-        reference_mask_access: false
-        use_grabcut_final_output: false
-        rule: null # TODO: Define the image-derived trimap and unknown band width.
+      iterations: 10 # Initial technical setting from the dlib API.
+      do_left_right_scans: true
+      normalization: min_max
+      resolution_policy:
+        max_side_px: 1024 # Limit raster scan cost. Null uses native resolution.
+      postprocessing:
+        saliency_threshold: 0.35 # Technical starting point, pending PPM-100 validation.
+        min_component_area_ratio: 0.10 # Relative to the largest component. Zero disables.
+    output:
+      semantics: binary_mask
+      auxiliary: normalized_minimum_barrier_saliency
+      alpha_evaluation: label_as_binary_0_1_approximation
+  closed_form_matting:
+    name: Closed-Form Matting
+    task: alpha_refinement
+    type: classical
+    implementation:
+      status: implemented
+      candidate: pymatting.estimate_alpha_cf
+      version: "1.1.16"
+      reference: https://pymatting.github.io/alpha.html#pymatting.estimate_alpha_cf
+    parameters:
+      solver:
+        epsilon: 1.0e-7
+        radius: 1
+        maxiter: 10000
+        rtol: 1.0e-7
+        atol: 1.0e-10
+      resolution_policy:
+        max_side_px: 640 # Limit sparse system size on large portraits. Null uses native size.
+        mask_restoration: bilinear
     output: {semantics: alpha, conversion: preserve_continuous_alpha}
   modnet:
     name: MODNet
     task: background_removal
     type: deep_learning
-    implementation: {candidate: ZHKKKe/MODNet, status: planned}
+    implementation:
+      candidate: ZHKKKe/MODNet
+      status: implemented
+      revision: 28165a451e4610c9d77cfdf925a94610bb2810fb
     checkpoint:
-      variant: null # TODO: Select the pretrained MODNet variant.
-      path: null # TODO: Confirm the local checkpoint path.
-      version: null # TODO: Pin the checkpoint revision.
-      sha256: null # TODO: Record the checkpoint hash.
-    parameters:
-      batch_size: null # TODO: Fix the inference batch size.
-      internal_resolution_px: null # TODO: Confirm model input size and resize rules.
-      mask_restoration: null # TODO: Fix resampling back to the condition image.
-    output: {semantics: alpha, conversion: preserve_continuous_alpha}
+      variant: photographic_portrait_matting
+      version: modnet_photographic_portrait_matting.ckpt
+      path: models/checkpoints/modnet_photographic_portrait_matting.ckpt
+      source: https://github.com/ZHKKKe/MODNet/tree/28165a451e4610c9d77cfdf925a94610bb2810fb/pretrained
+      license: Apache-2.0
+      sha256: null # The publisher does not list an official digest.
+    config_file: configs/modnet.yaml
+    output: {semantics: alpha, mask_restoration: area}
   birefnet_portrait:
     name: BiRefNet Portrait
     task: background_removal
     type: deep_learning
-    implementation: {candidate: ZhengPeng7/BiRefNet-portrait, status: planned}
+    implementation: {candidate: ZhengPeng7/BiRefNet-portrait, status: implemented}
     checkpoint:
       family: portrait
-      variant: null # TODO: Select the exact Portrait model variant.
-      path: null # TODO: Confirm the local checkpoint path.
-      version: null # TODO: Pin the checkpoint revision.
-      sha256: null # TODO: Record the checkpoint hash.
-    parameters:
-      batch_size: null # TODO: Fix the inference batch size.
-      internal_resolution_px: null # TODO: Confirm model input size and resize rules.
-      mask_restoration: null # TODO: Fix resampling back to the condition image.
+      variant: portrait_epoch_150
+      version: b6561965a70070d9143fd9e558f6ca3c481510db
+      source: https://huggingface.co/ZhengPeng7/BiRefNet-portrait/tree/b6561965a70070d9143fd9e558f6ca3c481510db
+      filename: model.safetensors
+      license: MIT
+      sha256: 4a4eb3a5469b75f0cccaec6772c22fc30e6c12ed429c2c0ba71b43e3d8d97182
+    config_file: configs/birefnet_portrait.yaml
     output:
-      semantics: null # TODO: Verify the output semantics of the selected checkpoint.
-      conversion: null # TODO: Confirm the conversion to a continuous map in [0, 1].
-      alpha_evaluation: require_verified_alpha_semantics
+      semantics: foreground_probability_used_as_alpha
+      conversion: sigmoid_final_logits
+      mask_restoration: bilinear

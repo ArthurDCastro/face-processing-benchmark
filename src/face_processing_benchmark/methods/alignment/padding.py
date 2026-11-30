@@ -9,6 +9,8 @@ from numpy.typing import NDArray
 
 from face_processing_benchmark.core.types import FaceBox, ImageAlignmentResult
 
+from .affine import warp_rgb
+
 
 @dataclass(frozen=True)
 class PaddingConfig:
@@ -58,7 +60,7 @@ class PaddingAligner:
         dx, dy = target_x * width - center_x, target_y * height - center_y
         matrix = np.array([[1, 0, dx], [0, 1, dy]], dtype=np.float64)
         size = (width, height)
-        shifted = cv2.warpAffine(image, matrix, size, flags=cv2.INTER_LINEAR)
+        shifted = warp_rgb(image, matrix, size)
         coverage = cv2.warpAffine(
             np.ones((height, width), dtype=np.float32),
             matrix,

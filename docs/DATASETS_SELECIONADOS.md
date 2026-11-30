@@ -54,7 +54,7 @@ Conjunto de **100 fotografias de retratos** com máscaras alfa de referência pa
 ### Uso no projeto
 
 - Testar a leitura de imagens e de máscaras alfa, seus tamanhos, formatos e correspondência por identificador.
-- Verificar as implementações de **GrabCut, Closed-Form Matting, MODNet e BiRefNet Portrait**.
+- Verificar GrabCut, MBS, MODNet e BiRefNet Portrait e validar as configurações de GrabCut e MBS refinadas por Closed-Form Matting.
 - Depurar geração automática de máscaras/trimaps auxiliares, métricas, tratamento de erros e transformação geométrica da referência.
 - Executar testes pequenos e comparar visualmente resultados para validar o pipeline, **sem considerar esses testes como os resultados finais do artigo**.
 
@@ -77,7 +77,7 @@ Subconjunto de avaliação com **500 imagens de retratos sem a ofuscação dos r
 
 ### Uso no projeto
 
-- Realizar os **experimentos finais de remoção de fundo** com os quatro métodos selecionados.
+- Realizar a avaliação final de E2 com as quatro saídas de base e os dois pipelines refinados. Em E3, comparar somente os quatro métodos de base sob as condições de centralização e recorte.
 - Comparar cada método em imagens originais, centralizadas com preenchimento e centralizadas com recorte.
 - Medir qualidade de segmentação/alpha matting e desempenho computacional, segundo o protocolo previamente fixado.
 - Produzir os resultados por imagem, as tabelas, os gráficos e a discussão acadêmica.
@@ -147,7 +147,7 @@ datasets/
 - [ ] Confirmar as fontes de download e os termos de utilização dos arquivos.
 - [ ] Baixar as três bases e preservar os arquivos originais.
 - [ ] Conferir a quantidade de imagens e a integridade das anotações.
-- [ ] Criar e salvar a amostra fixa de 1.000 imagens LFW.
+- [x] Criar e salvar a amostra fixa de 1.000 imagens LFW. `datasets/lfw/processed/e1_samples.csv` registra a seleção e as variantes.
 - [ ] Implementar verificação automática da correspondência imagem–máscara.
 - [ ] Documentar resolução, formato, problemas e exclusões identificados.
 - [ ] Congelar as configurações antes da avaliação final em P3M-500-NP.

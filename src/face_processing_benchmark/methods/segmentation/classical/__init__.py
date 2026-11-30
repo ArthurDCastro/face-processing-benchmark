@@ -1,0 +1,1 @@
+"""Classical person segmentation methods."""

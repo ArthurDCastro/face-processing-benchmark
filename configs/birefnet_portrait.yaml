@@ -1,0 +1,14 @@
+schema_version: 2
+kind: method
+method_id: birefnet_portrait
+parameters:
+  checkpoint_id: ZhengPeng7/BiRefNet-portrait
+  revision: b6561965a70070d9143fd9e558f6ca3c481510db
+  weights_sha256: 4a4eb3a5469b75f0cccaec6772c22fc30e6c12ed429c2c0ba71b43e3d8d97182
+  cache_dir: models/checkpoints/huggingface
+  device: auto
+  input_size_wh: [1024, 1024]
+  resize_strategy: stretch_bilinear
+  mean: [0.485, 0.456, 0.406]
+  std: [0.229, 0.224, 0.225]
+  output_dir: results/birefnet_portrait

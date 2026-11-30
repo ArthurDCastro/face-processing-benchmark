@@ -6,15 +6,18 @@ config_files:
   datasets: configs/datasets.yaml
   methods: configs/methods.yaml
 modes_from: e2_background_removal.modes
-method_ids_from: e2_background_removal.method_ids
+configuration_ids_from: e2_background_removal.configurations
 final_sample_ids_from: e2_background_removal.modes.final_evaluation
 preprocessing:
   detector:
     method_id: null # TODO: Select one detector using E1 only.
+    selection_status: provisional
+    selection_evidence: null # Record the E1 result when the detector has been selected.
     selection_experiment_id: e1_centering
     fixed_across_images_and_methods: true
     record_version_parameters_and_failures: true
   target_center_fraction_xy: [0.5, 0.5]
+  padding_parameters: {background_scale: 1.3, blur_sigma_fraction: 0.08333333333333333}
   same_transform_for_all_segmenters: true
   # The protocol uses predicted boxes. The methods document also proposes a
   # reference-box control, which requires independent annotations and a protocol.
@@ -28,28 +31,28 @@ conditions:
     record_source_pixel_loss: true
     # The protocol allows border loss on a fixed canvas, while the methods
     # document calls for full source retention. Resolve before freezing C1.
-    canvas_policy: null # TODO: Confirm C1 canvas and border loss policy.
-    padding_rule: null # TODO: Fix how exposed pixels are filled.
+    canvas_policy: fixed_source_size
+    padding_rule: existing_enlarged_blurred_rgb
   C2:
     geometry: center_crop
     padding: false
     preserve_source_aspect_ratio: true
     objective: largest_valid_region
-    crop_rule: null # TODO: Fix the exact crop and geometric feasibility rules.
+    crop_rule: largest_centered_source_aspect_ratio_containing_face
 reference_geometry:
   apply_corresponding_image_transform: true
   track_source_and_artificial_pixels: true
   binary_interpolation: nearest_neighbor
-  alpha_interpolation: null # TODO: Fix the alpha resampling method and coordinate conventions.
-  artificial_pixel_reference_policy: null # TODO: Define how secondary full-output metrics handle padding without reference.
+  alpha_interpolation: bilinear_padding_exact_crop
+  artificial_pixel_reference_policy: zero_for_full_output_excluded_from_common
 evaluation:
   metrics_from: common.policies.segmentation.metrics
   primary_region: intersection_of_original_valid_regions
   common_region_space: source_image
-  common_region_mapping: null # TODO: Fix reprojection, valid pixel and boundary conventions.
+  common_region_mapping: source_intersection_with_full_bilinear_support
   secondary_region: full_condition_output
   include_artificial_pixels_in_primary_metrics: false
-  pair_by: [image_id, method]
+  pair_by: [image_id, configuration_id]
   baseline_condition_id: C0
   comparison_condition_ids: [C1, C2]
   delta: condition_minus_baseline
@@ -58,13 +61,13 @@ evaluation:
   confidence_interval_method: null # TODO: Specify the paired interval method before final evaluation.
   statistical_testing_plan: null # TODO: Decide on paired tests and multiple-comparison treatment.
   practical_equivalence_tolerances: null # TODO: Fix metric-specific tolerances for negligible changes.
-  paired_failure_policy: null # TODO: Define eligibility when detection, geometry or inference fails.
+  paired_failure_policy: retain_all_rows_require_valid_pair_and_nonempty_common_region
   report_paired_exclusions_and_coverage: true
   performance_metrics: [segmentation_ms, preprocessing_ms, pipeline_ms, peak_ram_mb, peak_vram_mb, processed_pixels]
 final_quality_volume:
-  max_segmentations: 6000
-  max_reusable_baseline_segmentations: 2000
-  additional_segmentations_if_all_baselines_reused: 4000
+  max_configuration_rows: 9000
+  max_reusable_baseline_configuration_rows: 3000
+  additional_base_segmentations_if_all_baselines_reused: 4000
   timing_repetitions_included: false
 baseline_reuse:
   source_experiment_id: e2_background_removal
@@ -77,7 +80,7 @@ baseline_reuse:
 outputs:
   per_sample:
     file: per_image_condition.csv
-    row_key: [image_id, method, condition]
+    row_key: [image_id, configuration_id, condition]
     columns: [image_id, method, condition, detector_used, transform_id, source_pixels_retained_ratio, artificial_pixels_ratio, output_width, output_height, internal_width, internal_height, processed_pixels, valid_region_pixels, iou_full, iou_common, dice_full, dice_common, boundary_f1_full, boundary_f1_common, sad_full, sad_common, mse_full, mse_common, mae_full, mae_common, segmentation_ms, preprocessing_ms, pipeline_ms, peak_ram_mb, peak_vram_mb, status, error_reason]
   transformations:
     file: transformations.csv

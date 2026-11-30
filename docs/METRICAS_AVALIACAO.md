@@ -54,7 +54,7 @@ Falhas de detecção, centralização ou recorte são **insucesso** nas taxas so
 
 ## Experimento 2 — Remoção de fundo em imagens originais
 
-**Pergunta:** entre GrabCut, Closed-Form Matting, MODNet e BiRefNet Portrait, qual apresenta melhor qualidade de remoção de fundo e custo computacional?
+**Perguntas.** Qual é o desempenho de GrabCut, MBS, MODNet e BiRefNet Portrait? Quanto muda a qualidade e o custo de GrabCut e MBS quando o Closed-Form Matting refina suas respectivas máscaras?
 
 **Bases:** PPM-100 para testes e validação da implementação; **P3M-500-NP para avaliação experimental final**. Nesta avaliação, as imagens são processadas no enquadramento original, **sem recorte ou centralização prévia**.
 
@@ -92,13 +92,21 @@ MAE=\frac{SAD}{N}
 
 Como o **SAD cresce com a quantidade de pixels**, registrar também MAE e resolução. As definições e normalizações de Gradient Error e Connectivity Error devem seguir uma implementação de referência fixa.
 
-**Comparabilidade:** GrabCut produz tipicamente máscara binária; Closed-Form Matting e MODNet estimam alfa, enquanto a saída do checkpoint BiRefNet Portrait deverá ser caracterizada na implementação (uma probabilidade de primeiro plano não deve ser automaticamente interpretada como transparência fisicamente calibrada). Para calcular erros alfa em saídas binárias, informar que a máscara 0/1 foi utilizada como aproximação e discutir a limitação. Não usar máscaras verdadeiras para construir a inicialização ou trimap dos métodos clássicos.
+**Semântica das saídas.** A máscara inicial do GrabCut e a máscara binarizada do MBS entram na comparação de segmentação. O mapa de saliência do MBS representa relevância visual. Para SAD, MSE e MAE dos clássicos antes do refinamento, identificar as máscaras 0/1 como aproximações de alfa. O Closed-Form Matting e o MODNet estimam alfa. A semântica da saída do checkpoint BiRefNet Portrait deverá ser verificada antes de aplicar métricas alfa. As máscaras verdadeiras ficam reservadas à avaliação.
+
+### Efeito pareado do refinamento
+
+Para cada imagem e método clássico, reutilizar a mesma máscara inicial para calcular as métricas antes do refinamento e para gerar a trimap que produz o alfa refinado. Usar a mesma referência, o mesmo domínio válido e o mesmo limiar de binarização. Reportar os deltas como valor após o refinamento menos valor inicial. Deltas positivos de IoU, Dice e Boundary F1 indicam melhora. Para SAD, MSE e MAE, deltas negativos indicam melhora.
+
+Reportar a distribuição dos deltas por método, a proporção de pares com ganho ou perda e a cobertura sobre todas as imagens previstas. Distinguir falhas do método inicial, da trimap e do solver. Incluir exemplos de correção de contorno e de regiões inteiras omitidas na máscara inicial. Registrar para cada trimap as proporções de primeiro plano certo, fundo certo e desconhecido. A qualidade na região desconhecida pode ser reportada como diagnóstico complementar, com indicação de sua cobertura.
+
+Medir a latência de ponta a ponta e o pico de memória por configuração. Separar o custo da máscara inicial, da trimap e do solver. O custo incremental de tempo é a diferença pareada entre a latência refinada e a inicial. Para memória, medir os picos de cada configuração durante sua execução completa.
 
 ## Experimento 3 — Remoção de fundo antes e depois da centralização
 
 **Pergunta:** a centralização, com ou sem recorte, altera a qualidade e o custo da remoção de fundo em relação ao processamento da fotografia original?
 
-**Base principal:** P3M-500-NP, com as mesmas imagens e os mesmos quatro métodos do Experimento 2.
+**Base principal:** P3M-500-NP, com as mesmas imagens e as seis configurações do Experimento 2. Cada par mantém a mesma configuração de segmentação.
 
 ### Condições
 
@@ -163,7 +171,7 @@ Fixar hardware, versões, dispositivo (CPU/GPU), número de threads, resolução
 - Limiar de binarização das máscaras alfa.
 - Tolerância espacial do Boundary F1.
 - Estratégia de preenchimento e parâmetros do recorte.
-- Regras de geração automática da inicialização do GrabCut e da trimap do Closed-Form Matting.
+- Regras de inicialização do GrabCut, conversão do mapa de saliência do MBS e geração de trimaps morfológicas para o Closed-Form Matting.
 - Política de falhas e denominadores das métricas.
 - Resolução de entrada, tratamento de máscaras e configurações dos modelos.
 - Repetições, aquecimento e método de medida de memória/tempo.

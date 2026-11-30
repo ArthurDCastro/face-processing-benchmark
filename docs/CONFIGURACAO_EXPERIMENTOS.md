@@ -31,10 +31,10 @@ configs/
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `common.yaml`                  | Semente, hardware/dispositivo configurável, logging, repetições, saída de resultados e políticas compartilhadas                       |
 | `datasets.yaml`                | Cadastro de LFW, PPM-100 e P3M-500-NP, caminhos relativos, manifestos, finalidade e quantidade esperada                               |
-| `methods.yaml`                 | Cadastro dos oito métodos, identificadores estáveis, implementação, checkpoint e parâmetros próprios                                  |
+| `methods.yaml`                 | Cadastro dos oito métodos principais e do refinamento complementar, com IDs, implementação, checkpoint e parâmetros                                  |
 | `e1_centering.yaml`            | Centralização facial na LFW: quatro detectores, cenários e critérios de avaliação                                                     |
-| `e2_background_removal.yaml`   | Remoção de fundo em imagens **originais**: quatro métodos, testes com PPM-100 e avaliação final com P3M-500-NP                        |
-| `e3_preprocessing_effect.yaml` | Comparação pareada entre C0 (original), C1 (centralizada com padding) e C2 (centralizada por recorte), usando os quatro segmentadores |
+| `e2_background_removal.yaml`   | Remoção de fundo em imagens **originais**: quatro métodos de base e duas configurações refinadas, com PPM-100 e P3M-500-NP                        |
+| `e3_preprocessing_effect.yaml` | Comparação pareada entre C0 (original), C1 (centralizada com padding) e C2 (centralizada por recorte), usando as seis configurações de segmentação |
 
 Não gerar arquivos duplicados para parâmetros que já estejam definidos em `common.yaml` ou `methods.yaml`. Cada experimento deve referenciar métodos e datasets por seus IDs, não copiar suas configurações.
 
@@ -66,14 +66,90 @@ Cadastrar exatamente os oito métodos principais:
 | ------------------------- | ---------------------------- |
 | Centralização — clássicos | Viola-Jones; HOG + SVM       |
 | Centralização — IA        | YuNet; SCRFD                 |
-| Remoção — clássicos       | GrabCut; Closed-Form Matting |
+| Remoção — clássicos       | GrabCut; Minimum Barrier Saliency (MBS) |
 | Remoção — IA              | MODNet; BiRefNet Portrait    |
 
 - Diferenciar IDs estáveis, nomes de apresentação, tipo, implementação e parâmetros.
 - Caminho/versão de checkpoint deve ser explicitamente configurável para métodos com pesos.
-- GrabCut deve ter **inicialização automática**; Closed-Form Matting deve ter **trimap automática**, ambas sem acesso à máscara de referência na inferência.
+- Cadastrar MBS como `mbs`, com estado planejado até a implementação. Registrar variante, parâmetros e regra de conversão do mapa de saliência em máscara binária após validação técnica.
+- O ID `closed_form_matting` identifica o refinador. Seus parâmetros numéricos ficam em `configs/methods.yaml`. A integração dos clássicos é controlada por `classical_refinement` em `configs/experiments/e2_background_removal.yaml`. Com `enabled: false`, o comparativo executa apenas os métodos de base.
 - Não criar checkpoints fictícios nem declarar um método como implementado só por existir no cadastro.
 - Registrar a semântica da saída (binária, máscara contínua, alfa) e qualquer conversão necessária para avaliação.
+
+#### Refinamento clássico na comparação de desenvolvimento do E2
+
+A trimap é gerada nas coordenadas originais, com a máscara inicial como
+única entrada. A estratégia `ellipse` ou `rectangle` define a forma de ambos
+os elementos estruturantes. Os lados dos kernels devem ser ímpares e
+positivos. O parâmetro `unknown_band_radius_px` acrescenta esse número de
+pixels ao raio de cada kernel. Com lados 3 e raio adicional 4, os dois lados
+efetivos são de 11 pixels.
+
+A morfologia replica os pixels da borda. O interior erodido recebe 1, a
+região exterior à dilatação recebe 0 e a faixa intermediária recebe 0,5.
+Máscaras vazias ou preenchidas produzem alfa uniforme e recebem o estado
+`skipped_uniform`. Para máscaras mistas, a perda de qualquer rótulo é
+registrada como falha na geração da trimap. A perda de rótulo após o
+redimensionamento interno é registrada como falha no refinamento.
+
+O script registra as proporções dos rótulos e conserva a máscara inicial,
+a trimap, o alfa original em `float32` e os recortes transparentes. As
+referências são carregadas após a geração das predições. A largura da faixa
+e os demais parâmetros são pontos de partida para desenvolvimento. A
+qualidade do refinamento e sua sensibilidade à máscara inicial permanecem
+em avaliação.
+
+No PPM-100 de desenvolvimento, o Boundary F1 usa provisoriamente 2 pixels
+de tolerância euclidiana, configuráveis via `development_boundary_tolerance_px`.
+A correspondência usa o vizinho de contorno mais próximo em cada direção.
+A métrica usa o contorno interno obtido com vizinhança de oito pixels,
+incluindo o contorno no limite da imagem. Se só um contorno estiver vazio,
+o valor é zero. Se ambos estiverem vazios, fica indefinido. A tolerância
+final do protocolo continua em aberto.
+
+Os tempos e picos de RSS são registrados separadamente para segmentação
+inicial, trimap e refinamento. Cada par usa um processo novo. O refinamento
+inclui a primeira inicialização do solver. O pico de RSS de cada configuração
+é o maior valor observado nas suas etapas e inclui a memória residente do
+processo. O Linux fornece as amostras nas fronteiras das etapas e a cada
+2 ms durante a execução, com possibilidade de perder picos breves. A leitura
+dos arquivos e a escrita dos artefatos ficam fora dos tempos reportados.
+
+#### MODNet na comparação de desenvolvimento do E2
+
+O adaptador usa a arquitetura original em PyTorch, com um único
+carregamento por execução. O checkpoint oficial é um dicionário de tensores.
+O carregador usa `weights_only=True`, remove o prefixo `module.` dos pesos
+do demo e valida as chaves e dimensões com carregamento estrito. A versão
+do PyTorch e o SHA-256 efetivo são registrados no resumo.
+
+O YAML do MODNet usa a política do demo como padrão. Normaliza RGB com média
+e desvio de 0,5 por canal. Se os dois lados estão abaixo da referência de 512
+pixels ou ambos estão acima dela, ajusta o lado curto à referência mantendo
+a proporção. Arredonda os lados para baixo a múltiplos de 32, com mínimo
+de 32 para proporções extremas. A estratégia opcional `long_side` ajusta
+o lado longo à referência. A entrada e a restauração do alfa usam
+interpolação por área. O alfa contínuo é usado para SAD, MSE e MAE.
+IoU, Dice e Boundary F1 usam o mesmo limiar e a mesma tolerância provisória
+da comparação clássica no PPM-100.
+
+O tempo de carregamento é separado de pré-processamento, inferência e
+pós-processamento. Em CUDA, o adaptador sincroniza o dispositivo entre
+etapas. A RAM reportada é o pico acumulado do processo (Linux e macOS).
+Em CUDA, cada imagem também registra o pico de memória alocada pelo PyTorch,
+incluindo o modelo residente. A validação experimental permanece pendente.
+
+#### BiRefNet Portrait na comparação de desenvolvimento do E2
+
+O adaptador usa 1024 × 1024 como resolução padrão, com redimensionamento
+bilinear para o tamanho configurado e normalização RGB do demo oficial.
+Em inferência, converte o último mapa de logits com uma única sigmoide e
+restaura a resolução original por interpolação bilinear em ponto flutuante.
+O benchmark usa o mapa de probabilidade de primeiro plano como alfa
+operacional do recorte, com essa semântica indicada em `per_image.csv`.
+SAD, MSE e MAE medem a diferença numérica para a referência contínua.
+IoU, Dice e Boundary F1 seguem a binarização e a tolerância de desenvolvimento
+usadas para MODNet. A validação experimental permanece pendente.
 
 ### 3.4 E1 — Centralização facial
 
@@ -83,19 +159,138 @@ Cadastrar exatamente os oito métodos principais:
 - Critério histórico de acerto: até 15 px; também registrar erro normalizado.
 - Priorizar métricas **após a centralização**, não somente a qualidade da caixa detectada.
 - Registrar detecção ausente, recorte inválido, erro, dimensões e área preservada.
-- **Não gerar produto cartesiano de todas as variações por padrão**: o número de amostras por cenário deve seguir o protocolo, ou ficar pendente quando ainda não definido.
+- A amostra usa ordenação canônica dos candidatos e embaralhamento com
+  semente 42. O sorteio geométrico usa uma sequência por ID de origem.
+  Cada imagem tem 11 linhas de cenário, com uma condição combinada sorteada.
+- `prepare_e1_samples.py` reaproveita o relatório de integridade da LFW,
+  exclui entradas inválidas e verifica os caminhos selecionados. Conserva
+  os hashes do manifesto original, do relatório e da configuração. Se as
+  imagens da LFW mudarem, regenere o relatório antes de preparar a amostra.
+- O CSV tem identificadores da amostra e da entrada geométrica, caminho
+  relativo ao diretório de datasets, dimensões de origem, cenário, variante,
+  ângulo, escala, deslocamento, seis coeficientes da matriz e referência
+  transformada. O JSON associado guarda a semente, as dimensões da tela,
+  as contagens, a política de renderização e exclusões encontradas.
+- A matriz 2 × 3 mapeia origem para tela, com rotação positiva anti-horária,
+  escala isotrópica e pivô no centro de origem `(largura/2, altura/2)`. Essa
+  coordenada também é a aproximação da posição facial no LFW alinhado.
+  A referência é a aplicação da mesma matriz ao pivô e depende do
+  alinhamento do acervo. Seu erro pode incluir deslocamento anatômico real
+  em relação ao centro da fotografia.
+- O executor futuro pode usar `render_variant` para aplicar a matriz
+  registrada em uma única reamostragem bilinear, sobre fundo preto. O
+  `input_id` permite reutilizar a mesma imagem renderizada entre métodos
+  e entre cenários coincidentes. A preparação grava somente metadados.
 
 ### 3.5 E2 — Remoção de fundo
 
-- Executar os quatro segmentadores sobre **imagens originais**, sem centralização ou recorte.
+- Executar os quatro segmentadores de base sobre **imagens originais**. Declarar seis configurações com IDs estáveis. Usar `grabcut`, `mbs`, `modnet` e `birefnet_portrait` para as saídas próprias e `grabcut_closed_form_matting` e `mbs_closed_form_matting` para os pipelines refinados.
+- Cada configuração refinada referencia o ID do método de base e `closed_form_matting`. A mesma máscara inicial deve alimentar o braço refinado e o braço de base. Para MODNet e BiRefNet Portrait, usar somente as respectivas saídas próprias.
+- Chavear os resultados individuais por imagem, método de base e configuração. Incluir o identificador compartilhado da máscara inicial, caminhos dos artefatos, proporções da trimap e etapa de falha. Prever relatório pareado com deltas de qualidade e custo, número de pares válidos e cobertura. Registrar `base_ms`, `trimap_ms`, `refinement_ms`, latência total e pico de memória por configuração.
 - Separar modo de testes (`ppm100`) e avaliação final (`p3m500np`); nunca ajustar parâmetros usando resultados finais.
 - Registrar IoU, Dice, Boundary F1 e, quando aplicável, SAD/MSE e métricas complementares definidas no documento de métricas.
 - Máscaras normalizadas em [0,1] e limiar de binarização inicial de 0,5.
 - Registrar resolução original, resolução interna do modelo, redimensionamento, tempo, memória e falhas.
 
+#### Executor numérico do E2-S1
+
+`scripts/run_e2.py` resolve os IDs em `configurations` no YAML do E2. Cada
+ID pode ser selecionado com `--configuration`. Sem esse argumento, são
+usadas todas as configurações habilitadas. O modo técnico usa o manifesto
+existente das 20 amostras PPM-100. O modo final seleciona o manifesto
+P3M-500-NP e exige fixar `evaluation.final_boundary_tolerance_px` após a
+validação técnica. O CLI exige `--limit`, `--image-id` ou `--all` para
+explicitar o conjunto a processar.
+
+O executor percorre as mesmas imagens em sequência para cada método de
+base. Em cada grupo clássico, decodifica a imagem uma vez, reutiliza a
+predição de base no refinamento e carrega a referência uma vez, depois
+das predições. Essa ordem mantém somente um segmentador de base residente
+por vez. Cada grupo reabre os pares do manifesto para evitar manter as
+imagens e referências de todo o conjunto na RAM. As máscaras 0/1 são
+avaliadas como alfa binário; as máscaras contínuas mantêm a precisão
+original. A avaliação recebe RGB e um carregador de alfa já alinhado,
+permitindo que uma futura integração forneça pares transformados de C1 e C2.
+
+A execução grava `config.json`, `per_image.csv`, `paired_deltas.csv` e
+`summary.json`. Registra parâmetros, hashes, checkpoint, semântica,
+geometria, tempos e falhas. As máscaras, trimaps e imagens permanecem em
+memória. O carregamento dos modelos e do refinador fica no resumo. O
+tempo por imagem exclui leitura dos arquivos e cálculo de métricas. A RAM
+é o pico acumulado do processo e pode refletir imagens e métodos anteriores.
+Em CUDA, é registrado o pico por imagem de memória alocada pelo PyTorch.
+O E2-S2 registra as repetições em `timing_repeats.csv` e executa o
+aquecimento antes das medições. A preparação final continua pendente.
+
+#### Preparação final e retomada do E2
+
+O E2-S1 calcula qualidade a partir do alfa registrado nas coordenadas
+originais. O E2-S2 executa as mesmas configurações sem ler referências
+nem calcular métricas. Carrega um segmentador por vez, reutiliza o RGB em
+todas as repetições de um método para a imagem e usa a mesma máscara
+clássica nos dois braços de cada repetição. O carregamento é registrado
+em separado. Pré-processamento, inferência, pós-processamento, trimap e
+refinamento são registrados quando aplicáveis. O `total_ms` refinado soma
+base, trimap e refinamento. Decodificação, métricas, logs e escrita ficam
+fora dos tempos. Em modo técnico, aquecimento e threads assumem 1 se ainda
+estiverem em aberto. Em modo final, fixe-os no YAML ou passe valores já
+aprovados com `--warmup` e `--threads`. As repetições vêm de
+`performance.repetitions` ou de `--repetitions`.
+
+A execução E2-S2 com as seis configurações é feita em CPU. Uma execução
+CUDA separada pode selecionar MODNet e BiRefNet Portrait com
+`--device cuda` e exige CUDA funcional. O controle de threads do executor
+configura OpenCV e PyTorch. Para limitar outras bibliotecas, fixe antes
+de iniciar o processo as variáveis de threads de BLAS, OpenMP e Numba e
+mantenha-as constantes.
+
+Em E2-S2, o pico de RSS observado no Linux é amostrado a cada 2 ms e nas
+fronteiras dos estágios. Inclui toda a memória residente do processo,
+inclusive modelo e entrada. Picos breves podem escapar e a sondagem
+concorre com o algoritmo durante a amostragem. O máximo do processo
+também é registrado onde disponível, para diagnóstico. O pico CUDA
+representa memória alocada pelo PyTorch na repetição e inclui o modelo
+residente. Não representa reserva do alocador nem consumo de outros
+processos. Não subtraia picos para estimar consumo incremental de RAM.
+
+O diário `progress.sqlite3` confirma atomicamente cada grupo por método,
+imagem e repetição. Para retomar, passe `--resume DIRETÓRIO` com as mesmas
+opções científicas e seleção. Grupos já confirmados, inclusive falhas
+registradas, são preservados. Um grupo interrompido antes da confirmação
+é refeito. Os modelos ainda necessários são carregados e aquecidos
+novamente. O executor verifica manifesto, parâmetros e software e, ao
+recarregar um método parcialmente concluído, confere dispositivo e
+checkpoint. O CSV é exportado do diário ao finalizar ou ao receber
+Ctrl+C. Se o processo for encerrado abruptamente, retome pelo diário.
+Execuções antigas sem diário permanecem como evidência técnica.
+
+**Propostas para aprovação antes da execução final**
+
+- Boundary F1 de 2 pixels euclidianos na grade original, usando o
+  pareamento por vizinho mais próximo nas duas direções e o contorno
+  interno de oito vizinhos já usado no PPM-100. A tolerância mantém a
+  definição técnica de erro local sem variar com a resolução. Se a
+  comparabilidade entre resoluções exigir tolerância relativa, compare
+  a sensibilidade no PPM-100 antes de congelar a escolha.
+- Limiar binário de 0,5, SAD como soma bruta, MSE e MAE como médias na
+  imagem original inteira. IoU, Dice e Boundary F1 ficam indefinidos
+  quando os respectivos conjuntos estão ambos vazios. O alfa binário
+  clássico e a probabilidade do BiRefNet são identificados na saída.
+- Cinco repetições, dois aquecimentos por método e sessão e uma thread
+  de CPU como ponto de partida controlado. Confirme a estabilização
+  dos tempos no PPM-100, incluindo a primeira chamada do solver.
+  Registre ambiente, versões, dispositivo e política de threads usada.
+- Congele as regras de trimap, limiares clássicos, resoluções e
+  checkpoints após revisar o PPM-100. Fixe a estratégia de intervalos
+  de confiança e a inclusão de métricas complementares antes da análise.
+  Gradient Error e Connectivity Error continuam fora do executor atual.
+
+Os valores científicos pendentes permanecem em aberto nos YAMLs.
+A validação final usa apenas o manifesto existente do P3M-500-NP.
+
 ### 3.6 E3 — Influência da centralização e do recorte
 
-- Dataset final: P3M-500-NP, quatro segmentadores e três condições:
+- Dataset final P3M-500-NP com as seis configurações do E2 e três condições. A comparação C0/C1/C2 mantém a configuração de segmentação fixa.
   - **C0:** original.
   - **C1:** centralização com preenchimento.
   - **C2:** centralização por recorte.
@@ -103,15 +298,55 @@ Cadastrar exatamente os oito métodos principais:
 - Aplicar à referência as transformações geométricas correspondentes às imagens, preservando o controle de pixels originais versus artificiais.
 - Comparar as mesmas regiões originais correspondentes em C0/C1/C2 e registrar também métricas na saída inteira como análise secundária.
 - Comparar qualidade, tempo da segmentação, tempo do pipeline e memória.
-- Prever até 6.000 processamentos de segmentação (500 imagens × 3 condições × 4 métodos), com possibilidade de **reutilizar C0 de E2** apenas quando entradas, versões, configurações e checkpoints forem idênticos.
+- Prever até 9.000 linhas, com 6.000 segmentações de base e 3.000 refinamentos antes de reutilização de C0 e falhas.
+
+#### Executor numérico do E3
+
+O executor compartilha o manifesto e os métodos do E2-S1. Cada bloco
+processa um segmentador de base por vez. O diário conserva a primeira
+detecção, as matrizes e os limites válidos por imagem. Os pixels
+transformados permanecem em memória e podem ser refeitos a partir da mesma
+caixa. `--block-size` limita a quantidade de imagens antes de trocar de
+modelo. `--resume` exige as mesmas opções e o mesmo manifesto.
+
+C1 reaplica a matriz de Padding ao alfa contínuo com interpolação
+bilinear. A análise de saída inteira atribui alfa zero à área artificial.
+C2 usa os mesmos limites inteiros do recorte RGB. Na análise controlada,
+as predições voltam à grade da origem. A interseção de C0, C1 e C2 exige
+suporte bilinear integralmente válido para C1. Os contornos são extraídos
+no retângulo comum. Os CSVs separam `*_full` de `*_common`; os deltas
+usam apenas `*_common`.
+
+Sem detecção, C1 e C2 recebem linhas de falha. A inviabilidade geométrica
+é registrada por condição. C0 continua elegível para a avaliação na
+imagem inteira. Sem região comum ou com falha em um dos lados, o par
+fica indisponível e permanece no CSV de diferenças. As falhas continuam
+no denominador de cobertura. Os tempos registrados de detecção e
+alinhamento são os da preparação geométrica e entram no custo estimado
+de cada condição. As métricas, a reprojeção e os logs ficam fora do tempo
+de segmentação.
+
+Para reutilizar C0, gere E2-S1 com `--retain-c0-alpha`. A opção preserva
+as predições originais em NPY e registra hashes da predição, da imagem e
+da referência. O E3 verifica essas identidades, configurações, código,
+checkpoints, definições de métricas e ambiente. Com `--e2-run`, uma
+incompatibilidade é registrada e a execução encerra. Para resultados
+antigos que só têm métricas numéricas, use `--recompute-c0`
+explicitamente. Mesmo quando a predição é reutilizada, a métrica na
+região comum é recalculada. A execução padrão do E2 permanece numérica.
+
+No YAML do E3, use `selection_status: selected_by_e1` e registre a
+evidência do E1 quando disponível. Uma seleção por `--detector` é provisória.
 
 ## 4. Resultados e visualizações
 
 Nos YAMLs, registrar **somente os identificadores** das tabelas e gráficos solicitados no `PROTOCOLO_EXPERIMENTAL.md`, sem implementar a geração nem criar dados. Preservar a nomenclatura `T1.1` a `T1.4`, `G1.1` a `G1.6`, `T2.1` a `T2.4`, `G2.1` a `G2.6`, `T3.1` a `T3.5` e `G3.1` a `G3.7`, conforme a descrição oficial de cada artefato.
 
+A atualização descrita aqui é a especificação para a próxima revisão dos YAMLs executáveis. O histórico da avaliação independente do Closed-Form Matting está registrado em METODOS_SELECIONADOS.md.
+
 ## 5. Parâmetros ainda indefinidos
 
-Não escolher arbitrariamente os seguintes valores: variante/checkpoint e hash de SCRFD, MODNet e BiRefNet; caminhos de modelos ausentes; inicialização de GrabCut; geração da trimap; tolerância do Boundary F1; amostras exatas por cenário; método de intervalos de confiança; tamanho de lote/resolução interna específica de cada modelo; detector do E3.
+Não escolher arbitrariamente os seguintes valores: variante/checkpoint e hash de SCRFD, MODNet e BiRefNet; caminhos de modelos ausentes; inicialização de GrabCut; variante e regra de binarização do MBS; parâmetros da geração da trimap de refinamento; tolerância do Boundary F1; amostras exatas por cenário; método de intervalos de confiança; tamanho de lote/resolução interna específica de cada modelo; detector do E3.
 
 Para valores que impeçam executar determinada tarefa, usar `null` (ou equivalente) **com comentário `TODO` explicativo** e prever validação clara no carregador. Não usar números fictícios ou valores silenciosos de fallback. É permitido criar campos e convenções, desde que documentados.
 
@@ -128,10 +363,42 @@ Para valores que impeçam executar determinada tarefa, usar `null` (ou equivalen
 ## 7. Critérios de aceite para o Codex
 
 - [ ] Os seis YAMLs foram criados nos caminhos previstos.
-- [ ] Os YAMLs refletem os três experimentos e os oito métodos, sem adicionar métodos.
+- [ ] Os YAMLs refletem os três experimentos, os oito métodos principais e o Closed-Form Matting como refinamento complementar.
 - [ ] Todos os datasets usam caminhos relativos compatíveis com o repositório.
 - [ ] Nenhuma máscara de referência é utilizada como entrada para gerar a previsão.
 - [ ] As configurações distinguem testes técnicos de avaliação final.
 - [ ] Os parâmetros pendentes estão identificados e não receberam valores inventados.
 - [ ] Os seis YAMLs são sintaticamente válidos e as referências cruzadas são coerentes.
 - [ ] Nenhum algoritmo, dataset, checkpoint ou resultado foi criado artificialmente.
+
+
+## Orquestração de E1, E2 e E3
+
+`scripts/run_all.py` usa 20 imagens técnicas da LFW e 20 pares do PPM-100
+em `test`. Em `ppm100` e `ppm500`, usa as 1.000 fontes LFW previstas pelo
+E1. O E2 e o E3 usam respectivamente o manifesto completo de 100 pares
+do PPM-100 ou o manifesto final de 500 pares do P3M-500-NP. As duas
+seleções PPM-100 permanecem de desenvolvimento.
+
+O E1 mede a distância da referência aproximada após Padding e Cropping.
+A detecção é compartilhada entre as duas estratégias e entre linhas
+com o mesmo `input_id`. O critério histórico de 15 px é restrito a saídas
+de 500 × 500. A taxa normalizada só é calculada após definir seu limiar.
+A seleção do detector e os desempates ainda exigem uma decisão com base
+nos resultados de centralização do E1. O workflow bloqueia o E3 sem
+detector configurado. Um detector especificado no CLI fica provisório.
+
+O manifesto geral congela os insumos, as opções e a assinatura de ambiente.
+A retomada reutiliza etapas completas verificando os hashes de seus
+resultados e delega as etapas incompletas aos seus próprios diários.
+Arquivos tabulares permanecem no diretório do executor. Para um E2-S1
+externo, a auditoria exige metadados equivalentes da seleção, do estado
+local dos arquivos de entrada, das configurações, da versão e dos
+checkpoints. Versões antigas dos resultados podem carecer dessas
+informações. Somente as predições retidas com proveniência verificável
+podem ser reaproveitadas em C0 na região comum.
+
+Antes de rodar `ppm500`, aprove a tolerância final do Boundary F1 e os
+parâmetros de aquecimento e threads. Registre o detector com a evidência
+do E1 e fixe critérios de análise, incluindo intervalos de confiança.
+O orquestrador não decide esses parâmetros.

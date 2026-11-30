@@ -32,7 +32,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - [x] 2.7. Documentar os cenários e o protocolo inicial de E1, E2 e E3.
 - [x] 2.8. Criar os seis YAMLs experimentais e registrar decisões em aberto com `null` e `TODO`.
 - [x] 2.9. Gerar listas técnicas de 20 imagens LFW e 20 pares PPM-100 com semente 42.
-- [ ] 2.10. Fixar a seleção de 1.000 imagens LFW do E1 e registrar os IDs amostrados.
+- [x] 2.10. Fixar a seleção de 1.000 imagens LFW do E1 e registrar os IDs amostrados. **Manifesto local preparado com semente 42.**
 - [ ] 2.11. Resolver os parâmetros em aberto do protocolo e congelar a configuração antes da avaliação final. O detector do E3 será escolhido após E1.
 - [x] 2.12. Adequar o `.gitignore` ao layout por dataset.
 - [ ] 2.13. Confirmar quais metadados podem ser versionados.
@@ -44,19 +44,28 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 
 ## Etapa 3 — Implementação dos métodos
 
-- [x] 3.1. Criar o repositório e configurar o ambiente Python.
-- [ ] 3.2. Implementar ou integrar os detectores faciais clássicos.
-- [ ] 3.3. Implementar ou integrar os detectores faciais baseados em aprendizado profundo.
-- [ ] 3.4. Implementar os métodos de centralização e recorte.
+- [x] 3.1. Criar o repositório e configurar o ambiente Python. **Concluído.**
+- [x] 3.2. Implementar ou integrar os detectores faciais clássicos. **Viola-Jones e HOG + SVM testados.**
+- [x] 3.3. Implementar ou integrar os detectores faciais baseados em aprendizado profundo. **YuNet e SCRFD testados.**
+- [x] 3.4. Implementar os métodos de centralização e recorte. **Padding e Cropping testados.**
 - [ ] 3.5. Implementar os métodos clássicos de segmentação de pessoas.
+  - [x] GrabCut **testado**.
+  - [ ] Minimum Barrier Saliency (MBS). **Implementado, com validação experimental pendente.**
+  - [ ] Refinamento opcional por Closed-Form Matting. **Integrado a GrabCut e MBS, com validação experimental pendente.**
 - [ ] 3.6. Integrar os modelos de aprendizado profundo para segmentação.
+  - [ ] MODNet. **Implementado, com validação experimental pendente.**
+  - [ ] BiRefNet Portrait. **Implementado, com validação experimental pendente.**
 - [ ] 3.7. Padronizar as interfaces de entrada e saída dos algoritmos.
-- [ ] 3.8. Implementar a transformação das máscaras de referência conforme o recorte e demais transformações geométricas.
+- [ ] 3.8. Integração ao protocolo experimental.
+  - [x] Executor numérico E2-S1 para as seis configurações. **Verificado em uma imagem; rodada integrada de 20 imagens incompleta (109/120 linhas).**
+  - [ ] E2-S2 e auditoria de resultados implementados. **Execução e validação pendentes.**
+  - [x] Transformação das referências alfa e comparação em região comum no E3.
+  - [ ] Executor E3 implementado. **Validação técnica e execução final pendentes.**
 - [ ] 3.9. Implementar o cálculo das métricas de avaliação.
 - [ ] 3.10. Implementar a coleta de tempo de execução e memória.
 - [ ] 3.11. Criar scripts independentes para executar cada método e experimento.
 - [ ] 3.12. Testar cada implementação com o conjunto pequeno de validação.
-- [ ] 3.13. Criar um script para executar os experimentos em lote.
+- [x] 3.13. Criar o orquestrador em lote para E1, E2 e E3. **Validação operacional pendente.**
 - [ ] 3.14. Atualizar o carregador para o esquema experimental v2 e adaptar os testes atuais do esquema v1.
 
 **Entrega:** métodos funcionais, testes básicos e scripts independentes e reproduzíveis.

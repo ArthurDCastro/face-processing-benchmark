@@ -1,15 +1,22 @@
 # Modelos
 
+O diretório `checkpoints/` é ignorado pelo Git. Importações e verificações de
+configuração devem ocorrer sem inicializar modelos ou baixar pesos. Para novos
+checkpoints, registre fonte, versão, licença, SHA-256 e instruções de obtenção.
+
+## YuNet
+
 O YuNet usa o modelo oficial `face_detection_yunet_2023mar.onnx` em
 `models/checkpoints/`. A versão, o SHA-256 e os parâmetros estão em
 [`configs/methods.yaml`](../configs/methods.yaml). O OpenCV Zoo distribui este
 modelo sob a [licença MIT](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE).
-As instruções para obter o arquivo estão no
-[README do projeto](../README.md#teste-isolado-do-yunet).
+Na raiz do repositório:
 
-O diretório `checkpoints/` é ignorado pelo Git. Importações e verificações de
-configuração devem ocorrer sem inicializar modelos ou baixar pesos. Para novos
-checkpoints, registre fonte, versão, licença, SHA-256 e instruções de obtenção.
+```bash
+mkdir -p models/checkpoints
+curl -fL 'https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx' \
+  -o models/checkpoints/face_detection_yunet_2023mar.onnx
+```
 
 ## SCRFD-500MF
 
@@ -30,3 +37,59 @@ mkdir -p models/checkpoints
 curl -fL 'https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_sc.zip' -o /tmp/fpb-buffalo-sc.zip
 unzip -p /tmp/fpb-buffalo-sc.zip det_500m.onnx > models/checkpoints/det_500m.onnx
 ```
+
+## MODNet Photographic Portrait Matting
+
+Use a arquitetura oficial na revisão
+[`28165a451e4610c9d77cfdf925a94610bb2810fb`](https://github.com/ZHKKKe/MODNet/commit/28165a451e4610c9d77cfdf925a94610bb2810fb)
+e o arquivo `modnet_photographic_portrait_matting.ckpt` da
+[pasta oficial de pesos](https://github.com/ZHKKKe/MODNet/tree/28165a451e4610c9d77cfdf925a94610bb2810fb/pretrained).
+O projeto oficial disponibiliza o código e os modelos sob
+[Apache 2.0](https://github.com/ZHKKKe/MODNet#license).
+
+Na raiz deste repositório, prepare a cópia local do código:
+
+```bash
+mkdir -p models/checkpoints
+git clone https://github.com/ZHKKKe/MODNet.git models/checkpoints/modnet-source
+git -C models/checkpoints/modnet-source checkout --detach 28165a451e4610c9d77cfdf925a94610bb2810fb
+```
+
+Baixe `modnet_photographic_portrait_matting.ckpt` pelo link do Google Drive
+na pasta oficial e salve em `models/checkpoints/`. Se já tiver `gdown`,
+o mesmo download pode ser feito pela linha de comando:
+
+```bash
+gdown 'https://drive.google.com/uc?id=1mcr7ALciuAsHCpLnrtG_eop5-EYhbCmz' -O models/checkpoints/modnet_photographic_portrait_matting.ckpt
+```
+
+O upstream não lista um SHA-256. Para congelar a cópia obtida para outras
+execuções, calcule
+`sha256sum models/checkpoints/modnet_photographic_portrait_matting.ckpt`
+e registre o digest em `parameters.weights_sha256` no YAML do MODNet.
+O carregador registra o digest efetivo, verifica o valor configurado e exige
+compatibilidade estrita com o estado do modelo. A execução usa arquivos locais.
+
+## BiRefNet Portrait
+
+A variante oficial [ZhengPeng7/BiRefNet-portrait](https://huggingface.co/ZhengPeng7/BiRefNet-portrait)
+é distribuída sob MIT. O benchmark usa a
+[revisão `b6561965a70070d9143fd9e558f6ca3c481510db`](https://huggingface.co/ZhengPeng7/BiRefNet-portrait/tree/b6561965a70070d9143fd9e558f6ca3c481510db)
+e verifica o SHA-256 publicado para `model.safetensors`
+(`4a4eb3a5469b75f0cccaec6772c22fc30e6c12ed429c2c0ba71b43e3d8d97182`).
+
+Depois de instalar o extra `birefnet`, baixe os arquivos da revisão:
+
+```bash
+python scripts/test_birefnet.py --download-only
+```
+
+O comando usa o cache `models/checkpoints/huggingface/`, ignorado pelo Git.
+A etapa de inferência carrega o snapshot desse cache. O checkpoint ocupa
+cerca de 885 MB em disco.
+
+O formato oficial declara classes próprias de modelo e configuração. O
+Transformers usa `trust_remote_code=True` para executar os dois arquivos
+Python da revisão local fixada. Esses arquivos são código externo e têm as
+permissões do processo Python. Revise-os antes de usar uma revisão diferente.
+A verificação SHA-256 cobre os pesos em Safetensors.

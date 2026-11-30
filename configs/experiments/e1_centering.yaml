@@ -13,29 +13,31 @@ sampling:
   same_transformed_input_for_all_methods: true
   variants_per_defined_image_combination: 1
   full_cartesian_product: false
+  source_validation_report: datasets/lfw/processed/validation/files.csv
+  manifest: datasets/lfw/processed/e1_samples.csv
 synthetic_canvas:
   width_px: 500
   height_px: 500
   target_center_fraction_xy: [0.5, 0.5]
-  rendering_policy: null # TODO: Fix the synthetic canvas rendering and interpolation rules.
+  rendering_policy: bilinear_black_border
 scenarios:
   E1-S1:
     variation: centered_and_random_offsets
-    offset_sampling_rule: null # TODO: Define the admissible positions and their distribution.
-    sample_count: null # TODO: Fix the number of samples in this scenario.
+    offset_sampling_rule: uniform_nonzero_integer_without_clipping
+    variants_per_image: 2 # Centered and one random offset.
   E1-S2:
     variation: rotation
     rotation_deg: [0, -15, 15, -30, 30]
-    sample_count: null # TODO: Fix the sample allocation across angles.
+    allocation: all_levels_per_image
   E1-S3:
     variation: scale
     scale: [0.7, 1.0, 1.3]
-    sample_count: null # TODO: Fix the sample allocation across scales.
+    allocation: all_levels_per_image
   E1-S4:
     variation: sampled_offsets_rotations_and_scales
     levels_from: [E1-S1, E1-S2, E1-S3]
-    joint_sampling_rule: null # TODO: Define how combined variations are drawn.
-    sample_count: null # TODO: Fix the number of combined samples.
+    joint_sampling_rule: independent_uniform_levels_then_admissible_offset
+    variants_per_image: 1
 centering:
   strategy: crop
   same_geometry_for_all_methods: true
@@ -45,7 +47,7 @@ centering:
     origin_rounding: nearest_pixel
     require_full_face_box: true
 evaluation:
-  face_reference_rule: null # TODO: Freeze the approximate LFW face center procedure.
+  face_reference_rule: source_image_center_approximation
   transform_face_reference_with_image: true
   measure_after_centering: true
   error_reference: transformed_approximate_face_center

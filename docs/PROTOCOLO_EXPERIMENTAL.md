@@ -11,8 +11,8 @@ As definições matemáticas das métricas ficam em [`METRICAS_AVALIACAO.md`](ME
 | Experimento | Objetivo | Métodos | Dataset | Saída principal |
 |---|---|---|---|---|
 | **E1 — Centralização facial** | Verificar qual detector conduz à centralização mais precisa e eficiente | Viola-Jones, HOG + SVM, YuNet e SCRFD | LFW (amostra inicial de 1.000 imagens) | Erros de centralização, sucesso e custo computacional |
-| **E2 — Remoção de fundo** | Comparar qualidade e desempenho dos métodos nas imagens originais | GrabCut, Closed-Form Matting, MODNet e BiRefNet Portrait | PPM-100 (testes), P3M-500-NP (avaliação final) | Métricas binárias, alfa e custo computacional |
-| **E3 — Efeito do pré-processamento** | Verificar se a centralização e o recorte alteram a qualidade e o desempenho da remoção de fundo | Os quatro métodos de E2, sob três condições de entrada | P3M-500-NP | Diferenças pareadas em relação à imagem original |
+| **E2 — Remoção de fundo** | Comparar qualidade e desempenho dos métodos nas imagens originais | GrabCut e MBS com e sem refinamento; MODNet e BiRefNet Portrait independentes | PPM-100 (testes), P3M-500-NP (avaliação final) | Métricas binárias, alfa e custo computacional |
+| **E3 — Efeito do pré-processamento** | Verificar se a centralização e o recorte alteram a qualidade e o desempenho da remoção de fundo | Os quatro métodos de base de E2, sob três condições de entrada | P3M-500-NP | Diferenças pareadas em relação à imagem original |
 
 **Princípios comuns:** usar as mesmas amostras para concorrentes diretos; nunca ajustar os métodos olhando os resultados finais; preservar dados originais; registrar falhas; guardar resultados por imagem, não apenas médias; fixar versões, parâmetros e sementes.
 
@@ -33,7 +33,16 @@ Avaliar o resultado **final da centralização do rosto**, e não apenas a detec
 | **E1-S3** | Escala | 70%, 100% e 130% | Sensibilidade ao tamanho aparente |
 | **E1-S4** | Condições combinadas | Posição, inclinação e escala sorteadas | Robustez sob variações simultâneas |
 
-Gerar **uma única versão transformada de cada fotografia por combinação definida** e reutilizar exatamente a mesma entrada para os quatro métodos. Evitar o produto cartesiano completo de todos os cenários sem justificativa; registrar quantas amostras cada cenário contém.
+Cada fotografia recebe duas variantes de posição (centro e um deslocamento
+sorteado), cinco de rotação, três de escala e uma variante combinada.
+São 11.000 linhas de cenário para 1.000 fotografias. A rotação e a escala
+isoladas mantêm o centro fixo. Na condição combinada, sorteiam-se o ângulo
+e a escala uniformemente entre os níveis configurados e, em seguida, um
+deslocamento inteiro uniforme, diferente de zero, entre os que mantêm o
+retângulo transformado dentro da tela. O caso neutro compartilhado pelos
+cenários isolados tem o mesmo `input_id`. Os quatro detectores e as duas
+estratégias de centralização recebem a entrada correspondente à mesma
+matriz e ao mesmo arquivo original.
 
 ### 2.3 Parâmetros iniciais
 
@@ -85,7 +94,18 @@ Uma linha por **imagem × cenário × detector**. Campos mínimos sugeridos:
 
 ### 3.1 Objetivo e métodos
 
-Comparar **GrabCut**, **Closed-Form Matting**, **MODNet** e **BiRefNet Portrait** sem centralização ou recorte prévios.
+Avaliar seis configurações de remoção de fundo sobre as mesmas imagens originais.
+
+| Configuração | Saída avaliada |
+|---|---|
+| GrabCut | Máscara inicial binária |
+| MBS | Máscara inicial obtida do mapa de saliência |
+| GrabCut + Closed-Form Matting | Alfa refinado a partir da máscara inicial do GrabCut |
+| MBS + Closed-Form Matting | Alfa refinado a partir da máscara inicial do MBS |
+| MODNet | Saída própria do modelo |
+| BiRefNet Portrait | Saída própria do modelo |
+
+A comparação principal do refinamento é pareada por imagem e método de base. Reutilizar a mesma predição inicial em ambos os braços de cada par. Medir as configurações refinadas de ponta a ponta, incluindo o custo da predição inicial. No P3M-500-NP, isso prevê até 3.000 saídas de qualidade (500 imagens × 6 configurações), com 2.000 predições de base e 1.000 refinamentos antes das repetições de desempenho.
 
 - **PPM-100:** testes funcionais, revisão de interfaces, verificação dos formatos de saída e ajustes técnicos permitidos.
 - **P3M-500-NP:** conjunto reservado à avaliação científica final (500 imagens). Não escolher hiperparâmetros a partir de seu desempenho final.
@@ -94,32 +114,37 @@ Comparar **GrabCut**, **Closed-Form Matting**, **MODNet** e **BiRefNet Portrait*
 
 | Item | Definição |
 |---|---|
-| **E2-S1 — Qualidade** | Uma inferência por imagem e método, utilizando a imagem original |
-| **E2-S2 — Desempenho** | Cinco execuções por configuração, após aquecimento, em ambiente controlado |
+| **E2-S1 — Qualidade** | Uma saída de qualidade por imagem e configuração, reutilizando a predição de base nos pares |
+| **E2-S2 — Desempenho** | Cinco repetições por imagem e configuração, após aquecimento por método e sessão, sem avaliação de referência |
 | Saída alfa | Padronizar valores numéricos para [0, 1], preservando saídas contínuas |
 | Saída binária | Limiar de 0,5, fixo para todos os métodos |
 | Resolução | Usar original se o método suportar; registrar redimensionamento interno e reamostragem da saída |
 | GrabCut | Inicialização automática, determinística e sem acesso à máscara de referência |
-| Closed-Form Matting | Trimap automática, determinística e sem acesso à máscara de referência |
+| MBS | Mapa de saliência e conversão automática em máscara inicial com regra fixada no PPM-100 |
+| Trimap para o refinamento | Erosão da máscara inicial para primeiro plano certo, complemento da dilatação para fundo certo e região intermediária desconhecida. Preservar como desconhecidas as regiões ambíguas |
 | Modelos de IA | Checkpoints pré-treinados identificados, sem fine-tuning no dataset final |
 | Tempo de execução | Separar carregamento do modelo, preparação, inferência, pós-processamento e tempo total |
 
-**Comparabilidade:** GrabCut fornece essencialmente uma máscara binária, enquanto métodos de matting produzem ou estimam saídas contínuas. Reportar **IoU, Dice e Boundary F1** para todos após binarização padronizada. Reportar **SAD e MSE** das saídas alfa, identificando explicitamente quando uma máscara binária foi tratada como alfa 0/1. Verificar a semântica efetiva da saída do checkpoint BiRefNet, pois mapa de probabilidade e alfa de matting não são automaticamente equivalentes.
+As saídas iniciais de GrabCut e MBS são avaliadas como máscaras binárias. O refinamento produz alfa contínuo. MODNet e BiRefNet Portrait mantêm suas saídas próprias. Reportar **IoU, Dice e Boundary F1** para todos após binarização padronizada. Reportar **SAD e MSE** das saídas alfa, identificando explicitamente quando uma máscara binária foi tratada como alfa 0/1. Verificar a semântica efetiva da saída do checkpoint BiRefNet, pois mapa de probabilidade e alfa de matting não são automaticamente equivalentes.
 
-**Custo completo:** incluir a inicialização do GrabCut e a geração da trimap no tempo e na memória da solução clássica correspondente.
+**Hipótese experimental.** Uma máscara inicial com contorno menos rígido pode preservar uma região desconhecida útil para estimar transparência. Comparar ganhos e perdas por imagem. O refinamento pode corrigir pequenos desvios de contorno e pode falhar quando uma região inteira da pessoa é omitida ou fixada como fundo certo. A trimap é derivada exclusivamente da predição. Na validação técnica, comparar níveis de rigor da máscara inicial ou larguras da região desconhecida alterando um fator por vez e mantendo o par com e sem refinamento para cada condição. Fixar os limiares, a morfologia e a política de incerteza no PPM-100 antes da avaliação final.
+
+**Custo completo.** Reportar o tempo do método de base, da geração da trimap e do solver, além da latência de ponta a ponta e do pico de memória por configuração. Incluir a inicialização do GrabCut e a conversão do mapa do MBS. Reportar o custo incremental do refinamento e registrar falhas de geração da trimap ou do solver separadamente.
 
 ### 3.3 Resultados a armazenar
 
-Uma linha por **imagem × método**, mais um arquivo de repetições para desempenho. Campos mínimos:
+Uma linha por **imagem × método de base × configuração**, um arquivo de deltas pareados e um arquivo de repetições para desempenho. Campos mínimos:
 
 `image_id`, `method`, `dataset`, `image_width`, `image_height`, `internal_width`, `internal_height`, `iou`, `dice`, `boundary_f1`, `sad`, `mse`, `preprocess_ms`, `inference_ms`, `postprocess_ms`, `total_ms`, `peak_ram_mb`, `peak_vram_mb`, `status`, `error_reason`, `checkpoint_id`, `config_hash`.
+
+Acrescentar `configuration_id`, o identificador da máscara inicial compartilhada, a semântica da saída, o identificador da trimap, suas proporções de primeiro plano certo, fundo certo e desconhecido, `base_ms`, `trimap_ms`, `refinement_ms` e a etapa de falha. O executor numérico conserva essas saídas apenas em memória. Os scripts independentes podem gravar máscara inicial, trimap e alfa refinado para auditoria visual. Para cada clássico, registrar os deltas de qualidade e tempo entre os pares válidos e a cobertura sobre todas as entradas previstas.
 
 ### 3.4 Tabelas a gerar
 
 | ID | Tabela | Linhas / colunas |
 |---|---|---|
-| **T2.1** | Qualidade geral por método | Método; imagens válidas/falhas; IoU, Dice, Boundary F1, SAD, MSE (média, mediana e dispersão) |
-| **T2.2** | Desempenho computacional | Método; tempo mediano total; etapas; RAM/VRAM de pico; tamanho do checkpoint quando aplicável |
+| **T2.1** | Qualidade geral por método | Configuração; imagens válidas/falhas; métricas e deltas pareados (média, mediana e dispersão) |
+| **T2.2** | Desempenho computacional | Configuração; tempo de base, trimap, solver, total e delta pareado; RAM/VRAM de pico; checkpoint quando aplicável |
 | **T2.3** | Qualidade por características das imagens | Método × faixas de resolução / proporção / complexidade do fundo, se essas categorias forem definidas de modo reproduzível |
 | **T2.4** | Falhas e cobertura | Método; número/tipo de falhas; imagens avaliadas; tratamento adotado |
 
@@ -127,12 +152,12 @@ Uma linha por **imagem × método**, mais um arquivo de repetições para desemp
 
 | ID | Gráfico | Eixos / finalidade |
 |---|---|---|
-| **G2.1** | Boxplot de IoU por método | X: método; Y: IoU por imagem |
-| **G2.2** | Boxplot de Boundary F1 por método | X: método; Y: Boundary F1 por imagem |
+| **G2.1** | Distribuição de IoU | X: configuração; Y: IoU por imagem. Indicar os pares de cada clássico |
+| **G2.2** | Distribuição de Boundary F1 | X: configuração; Y: Boundary F1 por imagem. Indicar os pares de cada clássico |
 | **G2.3** | Comparativo de SAD e MSE | Gráficos separados ou painéis claramente rotulados; menor é melhor |
-| **G2.4** | Distribuição do tempo total | X: método; Y: tempo por imagem, com dispersão |
-| **G2.5** | Qualidade × custo | X: tempo ou memória; Y: IoU ou Boundary F1; pontos por método |
-| **G2.6** | Pranchas visuais | Mesma imagem; original, referência alfa e saída dos quatro métodos; incluir cabelos, bordas e casos de falha |
+| **G2.4** | Distribuição do tempo total | X: configuração; Y: tempo por imagem, com dispersão |
+| **G2.5** | Qualidade × custo | X: tempo ou memória; Y: IoU ou Boundary F1; pontos por configuração |
+| **G2.6** | Pranchas visuais | Mesma imagem; original, referência alfa, máscaras iniciais, trimaps, alfas refinados e saídas dos modelos independentes; incluir bordas e falhas |
 
 **Regra de resolução:** não comparar SAD bruto de imagens com quantidades diferentes de pixels como se fossem equivalentes; indicar convenção, tamanho da máscara e, quando necessário, um erro médio por pixel complementar.
 
@@ -140,7 +165,7 @@ Uma linha por **imagem × método**, mais um arquivo de repetições para desemp
 
 ### 4.1 Objetivo e configuração
 
-Determinar se **centralizar e/ou recortar** uma imagem altera a qualidade e o custo da remoção de fundo. Utilizar **as mesmas 500 imagens P3M-500-NP** e os mesmos quatro métodos de E2.
+Determinar se **centralizar e/ou recortar** uma imagem altera a qualidade e o custo da remoção de fundo. Utilizar **as mesmas 500 imagens P3M-500-NP** e as seis configurações de E2, incluindo GrabCut e MBS com e sem refinamento. A configuração é mantida fixa ao comparar C0, C1 e C2.
 
 O detector usado para preparar as entradas será **um único método fixo**, escolhido com base no resultado do E1 **sem consultar o desempenho final de segmentação do P3M-500-NP**. Registrar a versão, os parâmetros e os casos em que falhar. Essa escolha evita acrescentar quatro detectores como nova variável fatorial.
 
@@ -156,9 +181,9 @@ O detector usado para preparar as entradas será **um único método fixo**, esc
 
 ### 4.3 Volume e reaproveitamento
 
-- Matriz: **500 imagens × 3 condições × 4 métodos = 6.000 combinações**.
-- **2.000 combinações C0** são equivalentes às de E2, se os parâmetros e versões coincidirem; reutilizar os resultados para evitar trabalho duplicado.
-- Portanto, são **4.000 processamentos adicionais de segmentação** para C1 e C2, antes de repetições de desempenho e eventuais falhas.
+- Matriz: **500 imagens × 3 condições × 6 configurações = 9.000 linhas**.
+- Até **3.000 linhas C0** podem reutilizar as predições E2-S1 de origem verificada.
+- C1 e C2 requerem até **4.000 segmentações de base** e **2.000 refinamentos**, antes de eventuais falhas. Cada refinamento reutiliza a máscara inicial.
 
 ### 4.4 Controle da validade das comparações
 
@@ -172,7 +197,7 @@ O detector usado para preparar as entradas será **um único método fixo**, esc
 
 ### 4.5 Resultados a armazenar
 
-Uma linha por **imagem × método × condição**. Campos mínimos:
+Uma linha por **imagem × configuração de segmentação × condição**. Campos mínimos:
 
 `image_id`, `method`, `condition`, `detector_used`, `transform_id`, `source_pixels_retained_ratio`, `artificial_pixels_ratio`, `output_width`, `output_height`, `valid_region_pixels`, `iou_full`, `iou_common`, `dice_full`, `dice_common`, `boundary_f1_full`, `boundary_f1_common`, `sad_common`, `mse_common`, `segmentation_ms`, `preprocessing_ms`, `pipeline_ms`, `peak_ram_mb`, `status`, `error_reason`.
 
@@ -260,7 +285,7 @@ results/
 ## 8. Pendências antes de congelar o protocolo
 
 - [ ] Confirmar a política de redimensionamento interno e restauração das saídas por método.
-- [ ] Definir os detalhes determinísticos de inicialização de GrabCut e geração de trimap.
+- [ ] Fixar os parâmetros do GrabCut e MBS e as regras determinísticas de geração da trimap de refinamento.
 - [ ] Fixar o procedimento de referência de centro facial aproximado para LFW.
 - [ ] Definir tolerância do Boundary F1 e convenções de SAD/MSE (incluindo normalização e domínio válido).
 - [ ] Definir o preenchimento de C1, a regra exata do recorte C2 e o tratamento dos casos inviáveis.
