@@ -9,6 +9,9 @@ import sys
 import os
 import signal
 from collections import Counter
+from contextlib import nullcontext
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from threading import Lock
 from dataclasses import asdict, replace
 from functools import cache
 from pathlib import Path
@@ -24,7 +27,7 @@ import cv2
 import numpy as np
 import yaml
 from _benchmark_threads import THREAD_VARIABLES, configure_torch_cpu
-from _e3_pipeline import preparation_process, prepared_window, receive
+from _e3_pipeline import PreparationWindow, preparation_process, prepared_window, receive
 from _e3_prepared import PreparedImages
 from _e3_profile import Timings, native_libraries, resources
 from _run_manifest import METRIC_VERSION, record_stage
@@ -432,6 +435,9 @@ def run(args):
     if not finite_number(threshold) or not 0 < threshold <= 1:
         raise ValueError("Expected a binary threshold in (0, 1]")
     boundary_tolerance_px(1, 1, **tolerance)
+    workers = getattr(args, "threads", None) or 1
+    if workers < 1 or getattr(args, "threads", None) == 0:
+        raise ValueError("--threads must be positive")
     queue_size = getattr(args, "queue_size", 10)
     if not 1 <= queue_size <= 10:
         raise ValueError("--queue-size must be between 1 and 10")
@@ -444,7 +450,7 @@ def run(args):
         "threshold": threshold, "boundary_policy": tolerance, "metric_version": METRIC_VERSION,
         "environment": environment(ROOT),
         "methods": list(groups), "configurations": configs,
-        "profile": profile_enabled, "queue_size": queue_size,
+        "profile": profile_enabled, "queue_size": queue_size, "photo_workers": workers,
         "detector": {
             "method_id": detector_id, "selection_status": selection, "e1_evidence": evidence,
             "selection_basis": detector_settings.get("selection_basis") if selection == "fixed" else None,
@@ -469,7 +475,7 @@ def run(args):
         root = args.output_root or ROOT / "results/e3_preprocessing_effect"
         root.mkdir(parents=True, exist_ok=True)
         output = Path(mkdtemp(prefix="run-", dir=root))
-    cv2.setNumThreads(common["execution"]["threads"])
+    cv2.setNumThreads(1 if workers > 1 else common["execution"]["threads"])
     with experiment_logging("E3", args.log_level, output / "execution.log" if args.log_file else None) as log:
         log.logger.info("Run directory: %s | Detector: %s (%s)", output, detector_id, selection)
         if groups.keys() & {"modnet", "birefnet_portrait"}:
@@ -484,10 +490,12 @@ def run(args):
         elif getattr(args, "require_c0", False) or args.mode == "final_evaluation":
             raise ValueError("C0 required: run E2-S1 or E2-S3 with --retain-c0-alpha and pass --e2-run RUN_DIR")
         identity["baseline"] = baseline.identity if baseline else "e2_baseline_unavailable"
-        if baseline is not None and baseline.config["scenario"] == "E2-S3":
+        if workers == 1 and baseline is not None and baseline.config["scenario"] == "E2-S3":
             cv2.setNumThreads(baseline.config["performance"]["threads"])
         if baseline is None:
             log.logger.warning("C2 only: C0 and paired deltas unavailable. Pass --e2-run with E2 retained alpha.")
+        if workers > 1 and baseline is not None:
+            log.logger.info("C0 keeps the E2 timing and thread settings; C2 uses one native thread per photo")
         runtime_resources = resources()
         log.logger.info("CPU threads | OpenCV=%d | native limits=%s | OS threads=%s | PID=%d",
                         cv2.getNumThreads(), {key: os.environ.get(key) for key in THREAD_VARIABLES},
@@ -534,7 +542,11 @@ def load_engine(name, configs, registry, methods_path, seed, baseline, refiner_p
             import torch
 
             timing = baseline.config["performance"] if baseline is not None else None
-            configure_torch_cpu(torch, timing["threads"] if timing else 1, log.logger)
+            parallel_baseline = baseline is not None and baseline.config.get("photo_workers", {}).get(name, 1) > 1
+            configure_torch_cpu(
+                torch, timing["threads"] if timing and identity["photo_workers"] == 1
+                and not parallel_baseline else 1, log.logger,
+            )
             if timing:
                 config = replace(config, device=timing["device"])
         parameters, checkpoint_id = asdict(config), definition.checkpoint_id
@@ -551,7 +563,8 @@ def load_engine(name, configs, registry, methods_path, seed, baseline, refiner_p
     )
     if baseline is not None and model_error is None:
         baseline.check_method(name, signature, configs, refiner_parameters,
-                              check_refiner=refiner_error is None)
+                              check_refiner=refiner_error is None,
+                              allow_thread_difference=identity["photo_workers"] > 1)
     if signature["pytorch_version"]:
         log.logger.info("%s | PyTorch %s | CUDA build=%s | GPU=%s", METHOD_NAMES[name],
                         signature["pytorch_version"], signature["torch_build_cuda"], signature["gpu"])
@@ -577,7 +590,7 @@ def load_engine(name, configs, registry, methods_path, seed, baseline, refiner_p
 def run_photo_method(index, sample, overall, sample_count, name, configs, segmenter, model_error,
                      signature, dataset_root, identity, store, refiner,
                      refiner_error, log, baseline, prepared,
-                     prepare_error=None, photo=None):
+                     prepare_error=None, photo=None, geometry=None):
     image_id, relative_image, relative_reference = sample
     dataset = identity["dataset"]
     tasks = {
@@ -606,7 +619,8 @@ def run_photo_method(index, sample, overall, sample_count, name, configs, segmen
         rows = [dict(error_record(cfg, "image_read", str(exc)), condition=condition)
                 for condition in CONDITIONS for cfg in configs]
     else:
-        geometry = store.get(f"geometry:{image_id}")
+        if geometry is None:
+            geometry = store.get(f"geometry:{image_id}")
         if image.shape[:2][::-1] != tuple(geometry["source_size"]):
             raise ValueError("Source dimensions changed after geometry preparation")
         aligned = {"C0": image}
@@ -646,9 +660,14 @@ def run_photo_method(index, sample, overall, sample_count, name, configs, segmen
             "stages_ms": {key: timer.values for key, timer in timings.items()},
             "resources_before": before, "resources_after": resources(),
         }
-        write_started = perf_counter()
+    return name, image_id, rows, tasks
+
+
+def persist_photo_method(result, store, log):
+    name, image_id, rows, tasks = result
+    write_started = perf_counter()
     store.save(name, image_id, 1, rows)
-    if timings is not None:
+    if "_profile" in rows[0]:
         store.set(f"profile_io:{name}:{image_id}", (perf_counter() - write_started) * 1000)
     for row in rows:
         log.result(
@@ -732,11 +751,23 @@ def process_queue(log, store, identity, samples, dataset_root, methods_path, reg
     if not pending:
         return
     capacity = identity["queue_size"]
-    settings = dict(detector=identity["detector"]["method_id"], threads=cv2.getNumThreads(),
+    settings = dict(detector=identity["detector"]["method_id"],
+                    threads=1 if identity["photo_workers"] > 1 else cv2.getNumThreads(),
                     methods_path=methods_path, dataset_root=dataset_root, dataset=identity["dataset"],
                     profile=identity["profile"], jobs=dict(pending))
     log.logger.info("Preparing the initial window | %d/%d photos", min(capacity, len(pending)), capacity)
     engines = {}
+
+    def select_threads(name):
+        threads = settings["threads"]
+        if baseline is not None and (
+            baseline.config.get("photo_workers", {}).get(name, 1) > 1
+            or baseline.config.get("parallel_classics") and name in ("grabcut", "mbs")
+        ):
+            threads = 1
+        if cv2.getNumThreads() != threads:
+            cv2.setNumThreads(threads)
+
     times, counts = Counter(), Counter()
     with preparation_process(prepare_worker, settings, aligners, prepared.directory) as (sender, receiver):
         kind, (signature, elapsed, error, runtime) = receive(receiver)
@@ -755,44 +786,111 @@ def process_queue(log, store, identity, samples, dataset_root, methods_path, reg
             log.logger.info("Preparing [%d/%d] | %s | %s", index, total, sample[0],
                             "READ ERROR" if ready[2] is not None else "READY")
 
-        window = prepared_window(settings["jobs"], capacity, sender, receiver, on_prefill=log_prefill)
-        for (index, sample), geometry, prepare_error in window:
-            image_id = sample[0]
-            if geometry is not None:
-                store.set(f"geometry:{image_id}", geometry)
-            if not engines:
-                log.logger.info("Initial preparation window ready | Loading segmentation models")
-                for name, configs in groups.items():
-                    if len(done[name]) < len(samples):
-                        engines[name] = load_engine(
-                            name, configs, registry, methods_path, seed, baseline, refiner_parameters,
-                            refiner_error, log, store, identity,
-                        )
-            photo = {}
-            for offset, (name, configs) in enumerate(groups.items(), 1):
-                if (image_id, 1) in done[name]:
-                    continue
-                segmenter, model_error, method_signature, loads = engines[name]
-                if method_signature["device"] and method_signature["device"].startswith("cuda"):
-                    segmenter.torch.cuda.reset_peak_memory_stats(segmenter.device)
-                started = perf_counter()
-                run_photo_method(
-                    index, sample, ((index - 1) * len(groups) + offset, len(samples) * len(groups)),
-                    len(samples), name, configs, segmenter, model_error, method_signature,
-                    dataset_root, identity, store, refiner, refiner_error, log,
-                    baseline, prepared=prepared, prepare_error=prepare_error, photo=photo,
-                )
-                memory = processing_memory(segmenter)
-                previous_peak = loads[-1].get("block_memory", {})
-                loads[-1]["block_memory"] = {key: max(value, previous_peak.get(key, 0))
-                                            for key, value in memory.items()}
-                times[name] += perf_counter() - started
-                counts[name] += 1
-            del photo
-            prepared.discard((image_id,))
+        def load_engines():
+            log.logger.info("Initial preparation window ready | Loading segmentation models")
+            for name, configs in groups.items():
+                if len(done[name]) < len(samples):
+                    select_threads(name)
+                    engines[name] = load_engine(
+                        name, configs, registry, methods_path, seed, baseline, refiner_parameters,
+                        refiner_error, log, store, identity,
+                    )
+
+        if identity["photo_workers"] > 1:
+            window = PreparationWindow(settings["jobs"], capacity, sender, receiver, log_prefill)
+            load_engines()
+            process_parallel_photos(window, identity, samples, groups, done, engines, dataset_root,
+                                    store, refiner, refiner_error, log, baseline, prepared, times, counts)
+        else:
+            window = prepared_window(settings["jobs"], capacity, sender, receiver, on_prefill=log_prefill)
+            for (index, sample), geometry, prepare_error in window:
+                image_id = sample[0]
+                if geometry is not None:
+                    store.set(f"geometry:{image_id}", geometry)
+                if not engines:
+                    load_engines()
+                photo = {}
+                for offset, (name, configs) in enumerate(groups.items(), 1):
+                    if (image_id, 1) in done[name]:
+                        continue
+                    select_threads(name)
+                    segmenter, model_error, method_signature, loads = engines[name]
+                    if method_signature["device"] and method_signature["device"].startswith("cuda"):
+                        segmenter.torch.cuda.reset_peak_memory_stats(segmenter.device)
+                    started = perf_counter()
+                    result = run_photo_method(
+                        index, sample, ((index - 1) * len(groups) + offset, len(samples) * len(groups)),
+                        len(samples), name, configs, segmenter, model_error, method_signature,
+                        dataset_root, identity, store, refiner, refiner_error, log,
+                        baseline, prepared=prepared, prepare_error=prepare_error, photo=photo,
+                    )
+                    persist_photo_method(result, store, log)
+                    memory = processing_memory(segmenter)
+                    previous_peak = loads[-1].get("block_memory", {})
+                    loads[-1]["block_memory"] = {key: max(value, previous_peak.get(key, 0))
+                                                for key, value in memory.items()}
+                    times[name] += perf_counter() - started
+                    counts[name] += 1
+                del photo
+                prepared.discard((image_id,))
     for name, (_, _, signature, loads) in engines.items():
         store.set(f"method:{name}", {"signature": signature, "loads": loads})
         log.model_finished(METHOD_NAMES[name], times[name], counts[name])
+
+
+def process_parallel_photos(window, identity, samples, groups, done, engines, dataset_root,
+                            store, refiner, refiner_error, log, baseline, prepared, times, counts):
+    workers = identity["photo_workers"]
+    log.logger.info("Photo workers | %d | 1 native thread per photo", workers)
+    locks = {name: Lock() for name in engines if name not in ("grabcut", "birefnet_portrait")}
+
+    def evaluate_photo(index, sample, geometry, error):
+        image_id = sample[0]
+        photo = {}
+        results = []
+        for offset, (name, configs) in enumerate(groups.items(), 1):
+            if (image_id, 1) in done[name]:
+                continue
+            segmenter, model_error, signature, _ = engines[name]
+            # Keep MBS and MODNet exclusive to one photo at a time.
+            with locks.get(name, nullcontext()):
+                started = perf_counter()
+                result = run_photo_method(
+                    index, sample, ((index - 1) * len(groups) + offset, len(samples) * len(groups)),
+                    len(samples), name, configs, segmenter, model_error, signature,
+                    dataset_root, identity, None, refiner, refiner_error, log, baseline, prepared,
+                    prepare_error=error, photo=photo, geometry=geometry,
+                )
+                results.append((result, perf_counter() - started, processing_memory(segmenter)))
+        return results
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        active = {}
+        while True:
+            while len(active) < workers:
+                item = window.take(block=not active)
+                if item is None:
+                    break
+                (index, sample), geometry, error = item
+                if geometry is not None:
+                    store.set(f"geometry:{sample[0]}", geometry)
+                active[pool.submit(evaluate_photo, index, sample, geometry, error)] = sample[0]
+            if not active:
+                break
+            finished, _ = wait(tuple(active), return_when=FIRST_COMPLETED)
+            for future in finished:
+                image_id = active.pop(future)
+                for result, elapsed, memory in future.result():
+                    name = result[0]
+                    persist_photo_method(result, store, log)
+                    loads = engines[name][3]
+                    previous = loads[-1].get("block_memory", {})
+                    loads[-1]["block_memory"] = {key: max(value, previous.get(key, 0))
+                                                for key, value in memory.items()}
+                    times[name] += elapsed
+                    counts[name] += 1
+                prepared.discard((image_id,))
+                window.release()
 
 
 def process_images(
@@ -833,6 +931,7 @@ def main():
                         default="technical_validation")
     parser.add_argument("--detector", choices=DETECTORS, help="Override the default YuNet detector (provisional).")
     parser.add_argument("--configuration", action="append", default=[])
+    parser.add_argument("--threads", type=int, help="Concurrent photos; each photo uses one native thread.")
     parser.add_argument("--queue-size", type=int, default=10, help="Prepared photo window (1–10).")
     parser.add_argument("--profile", action="store_true", help="Record detailed timings and resource samples.")
     parser.add_argument("--require-c0", action="store_true", help="Reject execution without a verified E2 baseline.")

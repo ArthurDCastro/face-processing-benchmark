@@ -26,6 +26,16 @@ def options(tmp_path, **changes):
     })
 
 
+@pytest.mark.parametrize(("mode", "disables_export"), [
+    ("test", False), ("ppm100", True), ("ppm500", True),
+])
+def test_e1_image_export_by_mode(cli, tmp_path, mode, disables_export):
+    command = cli.stage_command(
+        "e1", ROOT / "scripts/run_e1.py", options(tmp_path, mode=mode), {}, {}, tmp_path / "e1",
+    )
+    assert ("--no-export-images" in command) == disables_export
+
+
 @pytest.mark.parametrize(("mode", "submode", "dataset", "count", "lfw_count"), [
     ("test", "technical_validation", "ppm100", 20, 20),
     ("ppm100", "full_development", "ppm100", 100, 1000),
@@ -103,7 +113,7 @@ def simulated(cli, monkeypatch):
         (path / "config.json").write_text("{}")
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(cli.subprocess, "run", launch)
+    monkeypatch.setattr(cli.ChildProcesses, "run", lambda _, command, *args: launch(command).returncode)
     return calls, launch
 
 
@@ -117,18 +127,20 @@ def test_order_arguments_manifest_and_resume(cli, simulated, tmp_path, monkeypat
             return SimpleNamespace(returncode=130)
         return result
 
-    monkeypatch.setattr(cli.subprocess, "run", interrupt_e3)
+    monkeypatch.setattr(cli.ChildProcesses, "run", lambda _, command, *args: interrupt_e3(command).returncode)
     assert cli.run(options(tmp_path)) == 130
     output, = (tmp_path / "test").iterdir()
     state = cli.read_json(output / "manifest.json")
     assert state["stages"]["e1"]["status"] == "completed"
     assert state["stages"]["e3"]["status"] == "interrupted"
-    assert [stage for _, stage, _ in calls] == ["e1", "e2-s3", "e3"]
-    assert "--technical" in calls[0][2]
-    assert ["--warmup", "2"] == calls[1][2][calls[1][2].index("--warmup"):][:2]
-    monkeypatch.setattr(cli.subprocess, "run", launch)
+    commands = {stage: command for _, stage, command in calls}
+    assert set(commands) == {"e1", "e2-s3", "e3"}
+    assert "--technical" in commands["e1"]
+    assert ["--warmup", "2"] == commands["e2-s3"][commands["e2-s3"].index("--warmup"):][:2]
+    monkeypatch.setattr(cli.ChildProcesses, "run", lambda _, command, *args: launch(command).returncode)
     assert cli.run(options(tmp_path, resume="latest", detector=None)) == 0
-    assert [stage for _, stage, _ in calls] == ["e1", "e2-s3", "e3", "e3"]
+    assert [stage for _, stage, _ in calls].count("e3") == 2
+    assert len(calls) == 4
     assert "--resume" in calls[-1][2] and "--detector" in calls[-1][2]
     assert cli.read_json(output / "summary.json")["status"] == "completed"
 
@@ -159,8 +171,9 @@ def test_e3_uses_default_detector_without_e2_alpha(cli, simulated, tmp_path):
 def test_detector_override_is_forwarded_only_to_e3(cli, simulated, tmp_path):
     calls, _ = simulated
     assert cli.run(options(tmp_path, experiments=["e1", "e3"], detector="scrfd")) == 0
-    assert "--detector" not in calls[0][2]
-    command = calls[1][2]
+    commands = {stage: command for _, stage, command in calls}
+    assert "--detector" not in commands["e1"]
+    command = commands["e3"]
     index = command.index("--detector")
     assert command[index + 1] == "scrfd"
 
@@ -177,7 +190,7 @@ def test_dashboard_tracks_stage_progress_colors_and_time(cli, monkeypatch):
     }
     log = SimpleNamespace(logger=Mock(), elapsed=311)
     dashboard = cli.BenchmarkDashboard(state, log)
-    dashboard.active, dashboard.started = "e2-s1", 100
+    dashboard.active_stages["e2-s1"] = 100
     monkeypatch.setattr(cli, "perf_counter", lambda: 307)
     dashboard.relay("INFO [E2] [23/80] [03/20] portrait.jpg | START\n", state["stages"]["e2-s1"])
     assert "\x1b[1m[ALL] 00:05:21\x1b[0m" in dashboard()
@@ -193,10 +206,50 @@ def test_executor_signal_exit_is_propagated(cli, simulated, tmp_path, monkeypatc
         launch(command, **kwargs)
         return SimpleNamespace(returncode=-9)
 
-    monkeypatch.setattr(cli.subprocess, "run", killed)
+    monkeypatch.setattr(cli.ChildProcesses, "run", lambda _, command, *args: killed(command).returncode)
     assert cli.run(options(tmp_path)) == 137
     output, = (tmp_path / "test").iterdir()
     state = cli.read_json(output / "summary.json")
     assert state["stages"]["e1"]["status"] == "failed"
-    assert state["stages"]["e2-s3"]["status"] == "pending"
-    assert len(calls) == 1
+    assert state["stages"]["e2-s3"]["status"] == "failed"
+    assert state["stages"]["e3"]["status"] == "pending"
+    assert len(calls) == 2
+
+
+def test_e3_starts_after_e2_even_while_e1_is_running(cli, simulated, tmp_path, monkeypatch):
+    from threading import Event
+
+    _, launch = simulated
+    e1_started = Event()
+    e3_started = Event()
+    finished_e2 = Event()
+
+    def run_child(_, command, dashboard, entry):
+        stage = Path(command[-1]).name
+        if stage == "e1":
+            e1_started.set()
+            assert e3_started.wait(timeout=5), "E3 waited for E1"
+        elif stage == "e2-s3":
+            assert e1_started.wait(timeout=5), "E1 and E2 did not overlap"
+        elif stage == "e3":
+            assert finished_e2.is_set(), "E3 launched before E2 finished"
+            e3_started.set()
+        result = launch(command).returncode
+        if stage == "e2-s3":
+            finished_e2.set()
+        return result
+
+    monkeypatch.setattr(cli.ChildProcesses, "run", run_child)
+    assert cli.run(options(tmp_path)) == 0
+
+
+def test_e1_failure_does_not_block_e2_or_e3(cli, simulated, tmp_path, monkeypatch):
+    calls, launch = simulated
+
+    def run_child(_, command, dashboard, entry):
+        result = launch(command)
+        return 2 if Path(command[-1]).name == "e1" else result.returncode
+
+    monkeypatch.setattr(cli.ChildProcesses, "run", run_child)
+    assert cli.run(options(tmp_path)) == 2
+    assert {stage for _, stage, _ in calls} == {"e1", "e2-s3", "e3"}

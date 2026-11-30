@@ -48,7 +48,7 @@ def environment(root: Path) -> dict:
         "e2.py", "segmentation_metrics.py",
     ))
     baseline_files.extend(root / "scripts" / name for name in (
-        "run_e2.py", "_benchmark_threads.py", "create_test_samples.py",
+        "run_e2.py", "_e2_parallel.py", "_benchmark_threads.py", "create_test_samples.py",
     ))
     baseline_code = source_digest(root, (path for path in baseline_files if path.is_file()))
     try:

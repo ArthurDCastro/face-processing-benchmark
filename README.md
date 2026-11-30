@@ -58,9 +58,16 @@ CPU na verificação inicial, com o motivo registrado. Consulte o
 python scripts/run_all.py --mode test
 ```
 
-- **E2:** em desenvolvimento, o E2-S3 usa uma inferência medida por foto e configuração para avaliar qualidade e tempo. No modo final, E2-S1 mede qualidade e E2-S2 mede desempenho em CPU com dois aquecimentos, cinco repetições e uma thread.
-- **E3:** usa YuNet por padrão e prepara C2 uma vez por foto, em uma fila de até dez fotos. Mantém MODNet e BiRefNet carregados e roda os modelos sequencialmente em cada foto. Em desenvolvimento, `--detector` permite selecionar outro detector.
+- **E2:** em desenvolvimento, o E2-S3 usa uma inferência medida por foto e configuração para avaliar qualidade e tempo. No E2-S1/S3 com ambos os clássicos selecionados, GrabCut e MBS ocupam as duas vagas iniciais. Cada vaga liberada inicia o próximo método pendente, na ordem MODNet e BiRefNet. No modo final, E2-S1 mede qualidade e E2-S2 mede desempenho em CPU com dois aquecimentos, cinco repetições e uma thread.
+- **E3:** usa YuNet por padrão e prepara C2 uma vez por foto, em uma fila de até dez fotos. Mantém MODNet e BiRefNet carregados e roda os modelos sequencialmente em cada foto. Em desenvolvimento, `--threads N` no orquestrador permite processar até N fotos em paralelo no E3. Em desenvolvimento, `--detector` permite selecionar outro detector.
 - **C0 no E3:** a rodada integrada padrão em modo `test` retém os alfas do E2. Para rodar somente E3 com C0, passe `--experiments e3 --e2-run CAMINHO_DO_E2` e aponte para um E2-S1 ou E2-S3 compatível com alfas retidos.
+
+Em desenvolvimento, `--threads N` permite que GrabCut e BiRefNet
+trabalhem em até N fotos por método no E2-S1/S3 e no E3. A memória
+necessária aumenta com as inferências simultâneas.
+
+No `run_all`, E1 e E2 começam juntos. O E3 aguarda a conclusão do E2
+quando ele faz parte da rodada.
 
 Use `--experiments e2 e3` para selecionar etapas e `--resume` para
 retomar a execução incompleta mais recente do modo. Os resultados e logs

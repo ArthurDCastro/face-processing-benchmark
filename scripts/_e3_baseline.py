@@ -82,9 +82,14 @@ class Baseline:
             raise BaselineMismatch(f"E2 C0 alpha missing for {image_id}/{configuration_id}")
         return path
 
-    def check_method(self, method, signature, configs, refiner, *, check_refiner=True):
+    def check_method(self, method, signature, configs, refiner, *, check_refiner=True, allow_thread_difference=False):
         saved = (self.summary["method_loads"].get(method) or {}).get("signature")
-        if fingerprint(saved) != fingerprint(signature):
+        current = signature
+        if allow_thread_difference and saved is not None:
+            excluded = {"opencv_threads", "pytorch_threads"}
+            saved = {key: value for key, value in saved.items() if key not in excluded}
+            current = {key: value for key, value in current.items() if key not in excluded}
+        if fingerprint(saved) != fingerprint(current):
             raise BaselineMismatch(f"E2 parameters, checkpoint or device differ for {method}")
         for cfg in configs:
             if self.config["configurations"].get(cfg.identifier) != vars(cfg):

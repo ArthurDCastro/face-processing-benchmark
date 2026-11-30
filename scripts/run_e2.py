@@ -4,8 +4,12 @@
 import argparse
 import csv
 import hashlib
+import logging
+import signal
 import sqlite3
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -22,6 +26,7 @@ if __name__ == "__main__":
 import cv2
 import numpy as np
 import yaml
+from _e2_parallel import Relay, RemoteStore, run_method_workers
 from _run_manifest import METRIC_VERSION, record_stage
 from _e2_environment import environment, input_identity
 from _e2_results import fingerprint, journal, new_run_dir, sha256, write_csv, write_json
@@ -183,6 +188,7 @@ def error_record(config: Configuration, stage: str, error: str) -> dict:
 def image_records(
     samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
     refiner_error, threshold, tolerance, log, performance, done, retain_dir=None, *, overall_offset=0, overall_total=None, combined=False, overhead=None,
+    first_index=1, sample_count=None,
 ):
     @contextmanager
     def measure(stage):
@@ -193,11 +199,11 @@ def image_records(
             if overhead is not None:
                 overhead[stage] += (perf_counter() - started) * 1000
 
-    total = len(samples)
+    total = sample_count if sample_count is not None else len(samples)
     repetitions = performance["repetitions"] if performance else 1
     warmups = performance["warmups"] if performance else 0
     initial = next((cfg for cfg in configurations if not cfg.refined), configurations[0])
-    for index, (image_id, relative_image, relative_matte) in enumerate(samples, 1):
+    for index, (image_id, relative_image, relative_matte) in enumerate(samples, first_index):
         pending = [rep for rep in range(1, repetitions + 1) if (image_id, rep) not in done]
         if not pending:
             continue
@@ -312,6 +318,43 @@ def image_records(
         del image
 
 
+
+PHOTO_PARALLEL_METHODS = frozenset(("grabcut", "birefnet_portrait"))
+
+
+def configured_photo_workers(args, name, performance):
+    if getattr(args, "scenario", "E2-S1") == "E2-S2" or name not in PHOTO_PARALLEL_METHODS:
+        return 1
+    return (performance["threads"] if performance else getattr(args, "threads", None)) or 1
+
+
+def concurrent_image_records(workers, evaluate, pending, performance, overhead):
+    """Keep at most one future per lane and write results from the caller."""
+    if performance and performance["warmups"]:
+        first = next(pending, None)
+        if first is None:
+            return
+        index, sample = first
+        yield from evaluate(index, sample, performance, overhead)
+        performance = {**performance, "warmups": 0}
+
+    def run(index, sample):
+        counters = Counter()
+        return list(evaluate(index, sample, performance, counters)), counters
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        active = deque()
+        for index, sample in pending:
+            active.append(pool.submit(run, index, sample))
+            if len(active) == workers:
+                records, counters = active.popleft().result()
+                overhead.update(counters)
+                yield from records
+        for future in active:
+            records, counters = future.result()
+            overhead.update(counters)
+            yield from records
+
 def paired_deltas(rows: list[dict], *, performance: bool = False):
     initial = next((row for row in rows if row["output_semantics"] == "binary_mask"), None)
     metrics = ("total_ms",) if performance else DELTA_FIELDS
@@ -364,6 +407,8 @@ def run(args: argparse.Namespace) -> tuple[Path, int]:
             raise ValueError(f"{manifest}: expected {expected} final samples")
     scenario = getattr(args, "scenario", "E2-S1")
     performance = performance_settings(args, common, grouped) if scenario in ("E2-S2", "E2-S3") else None
+    if scenario == "E2-S1" and getattr(args, "threads", None) is not None and args.threads < 1:
+        raise ValueError("--threads must be positive")
     if scenario == "E2-S2" and getattr(args, "retain_c0_alpha", False):
         raise ValueError("Alpha retention is available only for E2-S1 and E2-S3")
     if args.image_id is not None:
@@ -495,6 +540,9 @@ def execute(
             "summary": experiment["outputs"]["summary"],
         },
     }
+    parallel_classics = identity["scenario"] != "E2-S2" and {"grabcut", "mbs"} <= grouped.keys()
+    identity["parallel_classics"] = parallel_classics
+    identity["photo_workers"] = {name: configured_photo_workers(args, name, performance) for name in grouped}
     if identity["scenario"] == "E2-S3":
         identity["output_files"].update(
             quality=experiment["outputs"]["per_sample"]["file"],
@@ -524,35 +572,45 @@ def execute(
             name: configs for name, configs in grouped.items()
             if len(pending[name]) < len(samples) * repeats
         }
-        cv2.setNumThreads(common["execution"]["threads"] if performance is None else performance["threads"])
-        refiner = refiner_error = None
-        try:
-            if any(cfg.refined for configs in remaining.values() for cfg in configs):
-                refiner, refiner_error, load_ms, params = load_refiner(
-                    args, remaining, paths["methods"], log
-                )
-                previous_refiner = store.get("refiner")
-                signature = {"error": refiner_error, "parameters": params}
-                if previous_refiner and any(pending.values()) and any(
-                    previous_refiner[key] != value for key, value in signature.items()
-                ):
-                    raise ValueError("Cannot resume: Closed-Form Matting availability changed")
-                load_times = previous_refiner["load_times_ms"] if previous_refiner else []
-                store.set("refiner", {
-                    **signature, "load_ms": load_ms, "load_times_ms": [*load_times, load_ms],
-                })
-            for model_index, name in enumerate(grouped):
-                if name not in remaining:
-                    continue
-                configurations = remaining[name]
-                run_method(
-                    args, name, configurations, registry, paths["methods"], common["seed"],
-                    samples, dataset, dataset_root, threshold, tolerance, refiner, refiner_error,
-                    log, performance, pending[name], store,
+        threads = common["execution"]["threads"] if performance is None else performance["threads"]
+        cv2.setNumThreads(threads)
+
+        def register_refiner(error, elapsed, params):
+            previous = store.get("refiner")
+            signature = {"error": error, "parameters": params}
+            if previous and any(previous[key] != value for key, value in signature.items()):
+                raise ValueError("Cannot continue: Closed-Form Matting availability changed")
+            load_times = previous["load_times_ms"] if previous else []
+            store.set("refiner", {**signature, "load_ms": elapsed, "load_times_ms": [*load_times, elapsed]})
+
+        def method_args(index, name):
+            return (args, name, remaining[name], registry, paths["methods"], common["seed"],
+                    samples, dataset, dataset_root, threshold, tolerance, performance, pending[name],
                     output if identity["retain_c0_alpha"] else None,
-                    overall_offset=model_index * len(samples),
-                    overall_total=len(grouped) * len(samples),
+                    index * len(samples), len(grouped) * len(samples))
+
+        try:
+            if parallel_classics and remaining:
+                log.logger.info("Two method slots | Next pending method starts when a slot is released")
+                method_order = ("grabcut", "mbs", "modnet", "birefnet_portrait")
+                indices = {name: index for index, name in enumerate(grouped)}
+                run_method_workers(
+                    method_worker,
+                    {name: method_args(indices[name], name) for name in method_order if name in remaining},
+                    store, log, register_refiner,
+                    progress_base=sum(len({image for image, _ in pending[name]})
+                                      for name in grouped),
                 )
+            sequential = {} if parallel_classics else remaining
+            refiner = refiner_error = None
+            if any(cfg.refined for configs in sequential.values() for cfg in configs):
+                refiner, refiner_error, elapsed, params = load_refiner(
+                    args, sequential, paths["methods"], log,
+                )
+                register_refiner(refiner_error, elapsed, params)
+            for index, name in enumerate(grouped):
+                if name in sequential:
+                    run_group(method_args(index, name), refiner, refiner_error, log, store)
         finally:
             failures = export_results(output, common, identity, store)
             methods = (ROOT / registry["methods"][name]["config_file"]
@@ -570,6 +628,46 @@ def execute(
                          (("iou", "Mean IoU"), ("dice", "Mean Dice"), ("boundary_f1", "Mean BF1")))
     log.finish()
     return output, failures
+
+
+
+def run_group(job, refiner, refiner_error, log, store):
+    (args, name, configs, registry, methods_path, seed, samples, dataset, dataset_root,
+     threshold, tolerance, performance, done, retain_dir, offset, total) = job
+    workers = configured_photo_workers(args, name, performance)
+    previous_threads = cv2.getNumThreads()
+    if workers > 1 and previous_threads != 1:
+        cv2.setNumThreads(1)
+    try:
+        run_method(args, name, configs, registry, methods_path, seed, samples, dataset,
+                   dataset_root, threshold, tolerance, refiner, refiner_error, log,
+                   performance, done, store, retain_dir, overall_offset=offset, overall_total=total)
+    finally:
+        if workers > 1 and previous_threads != 1:
+            cv2.setNumThreads(previous_threads)
+
+
+def method_worker(connection, *job):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    args, name, configs, _, methods_path, *_ = job
+    logger = logging.Logger(f"e2.{name}")
+    logger.setLevel(getattr(logging, args.log_level))
+    transport_lock = Lock()
+    logger.addHandler(Relay(connection, transport_lock))
+    log = RunLog(logger)
+    performance = job[11]
+    cv2.setNumThreads(1 if name in ("grabcut", "mbs") or performance is None else performance["threads"])
+    try:
+        refiner, error, elapsed, params = load_refiner(args, {name: configs}, methods_path, log)
+        if any(cfg.refined for cfg in configs):
+            connection.send(("refiner", (error, elapsed, params)))
+            connection.recv()
+        run_group(job, refiner, error, log, RemoteStore(connection, transport_lock))
+        connection.send(("done", (log.completed, log.failures)))
+    except Exception as exc:
+        connection.send(("error", f"{type(exc).__name__}: {exc}"))
+    finally:
+        connection.close()
 
 
 def modnet_source_identity(config_path):
@@ -610,6 +708,7 @@ def run_method(
     args, name, configurations, registry, methods_path, seed, samples, dataset, dataset_root,
     threshold, tolerance, refiner, refiner_error, log, performance, done, store, retain_dir, *, overall_offset, overall_total,
 ):
+    workers = configured_photo_workers(args, name, performance)
     load_error = checkpoint_id = fallback = segmenter = None
     parameters = None
     log.loading(METHOD_NAMES[name])
@@ -620,7 +719,7 @@ def run_method(
         if name in ("modnet", "birefnet_portrait"):
             import torch
 
-            torch.set_num_threads(performance["threads"] if performance else 1)
+            torch.set_num_threads(performance["threads"] if performance and workers == 1 else 1)
             if performance:
                 config = replace(config, device=performance["device"])
         parameters = asdict(config)
@@ -667,11 +766,27 @@ def run_method(
     model_started = perf_counter()
     processed = set()
     overhead = Counter()
-    for rep, rows, tasks in image_records(
-        samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
-        refiner_error, threshold, tolerance, log, performance, done, retain_dir=retain_dir,
-        overall_offset=overall_offset, overall_total=overall_total, combined=combined, overhead=overhead,
-    ):
+    def records(selected, execution, counters, *, first_index=1):
+        return image_records(
+            selected, dataset, dataset_root, configurations, segmenter, load_error, refiner,
+            refiner_error, threshold, tolerance, log, execution, done, retain_dir=retain_dir,
+            overall_offset=overall_offset, overall_total=overall_total, combined=combined,
+            overhead=counters, first_index=first_index, sample_count=len(samples),
+        )
+
+    if workers > 1:
+        log.logger.info("%s | Photo workers=%d | 1 native CPU thread each", METHOD_NAMES[name], workers)
+        repetitions = performance["repetitions"] if performance else 1
+        pending = ((index, sample) for index, sample in enumerate(samples, 1)
+                   if any((sample[0], rep) not in done for rep in range(1, repetitions + 1)))
+        rows_by_photo = concurrent_image_records(
+            workers, lambda index, sample, execution, counters: records(
+                [sample], execution, counters, first_index=index,
+            ), pending, performance, overhead,
+        )
+    else:
+        rows_by_photo = records(samples, performance, overhead)
+    for rep, rows, tasks in rows_by_photo:
         for row in rows:
             config_id = row["configuration_id"]
             if row["status"] == "error" and not row.get("error_reason"):
@@ -828,7 +943,7 @@ def main() -> int:
     parser.add_argument("--resume", type=Path, help="Resume a run with the same options and inputs.")
     parser.add_argument("--warmup", type=int, help="E2-S2 untimed runs per method and session.")
     parser.add_argument("--repetitions", type=int, help="E2-S2 repetitions per image.")
-    parser.add_argument("--threads", type=int, help="E2-S2 OpenCV and PyTorch CPU threads.")
+    parser.add_argument("--threads", type=int, help="Photo lanes for GrabCut and BiRefNet in S1/S3; native timing threads in S2.")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="E2-S2 timing device.")
     parser.add_argument("--log-level", type=str.upper, choices=LEVELS, default="INFO")
     parser.add_argument(

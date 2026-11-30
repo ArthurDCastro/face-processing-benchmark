@@ -7,12 +7,15 @@ import fcntl
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import mkdtemp
+from threading import Lock
 from time import perf_counter
 
 if __name__ == "__main__":
@@ -228,16 +231,20 @@ def stage_command(stage, script, args, inputs, state, output, saved_options=None
     common = ["--log-level", args.log_level]
     if stage == "e1":
         options = ["--technical"] if args.mode == "test" else []
-        if args.mode == "ppm500":
+        if args.mode in ("ppm100", "ppm500"):
             options.append("--no-export-images")
     elif stage == "e3":
         options = ["--mode", inputs["mode"], "--all", *(
             saved_options if saved_options is not None else e3_options(args, inputs, state)
         )]
+        if args.threads is not None:
+            options.extend(("--threads", str(args.threads)))
     else:
         options = ["--mode", inputs["mode"], "--all", "--scenario", stage.upper()]
         if stage in ("e2-s1", "e2-s3") and args.retain_c0_alpha:
             options.append("--retain-c0-alpha")
+        if stage == "e2-s1" and args.threads is not None:
+            options.extend(("--threads", str(args.threads)))
         if stage in ("e2-s2", "e2-s3"):
             for key in ("warmup", "repetitions", "threads"):
                 value = getattr(args, key)
@@ -302,8 +309,7 @@ class BenchmarkDashboard:
     def __init__(self, state, log):
         self.state = state
         self.log = log
-        self.active = None
-        self.started = 0.0
+        self.active_stages = {}
         self.previous = state.get("elapsed_seconds", 0)
 
     def __call__(self):
@@ -317,10 +323,10 @@ class BenchmarkDashboard:
             if not stages:
                 continue
             elapsed = sum(entry.get("elapsed_seconds", 0) for _, entry in stages)
-            running = any(key == self.active for key, _ in stages)
+            active = self.active_stages.copy()
+            running = any(key in active for key, _ in stages)
             completed = all(entry["status"] in DONE for _, entry in stages)
-            if running:
-                elapsed += perf_counter() - self.started
+            elapsed += sum(perf_counter() - active[key] for key, _ in stages if key in active)
             planned = sum(entry.get("progress_total", 0) for _, entry in stages)
             finished = sum(entry.get("progress_index", 0) for _, entry in stages)
             progress = f" {counter(finished, planned)}" if planned and (running or finished) else ""
@@ -336,7 +342,7 @@ class BenchmarkDashboard:
             level, message = "INFO", line.rstrip("\r\n")
         if match := PROGRESS_PREFIX.match(message):
             index, total = map(int, match[2][1:-1].split("/"))
-            entry["progress_index"] = index
+            entry["progress_index"] = max(index, entry.get("progress_index", 0))
             entry["progress_total"] = total
         if message:
             self.log.logger.log(
@@ -347,24 +353,51 @@ class BenchmarkDashboard:
             )
 
 
-def run_child(command, dashboard, entry):
-    if dashboard is None:
-        return subprocess.run(command, cwd=ROOT, check=False).returncode
-    with subprocess.Popen(
-        command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, errors="replace", start_new_session=True,
-        env={**os.environ, "FPB_LOG_RELAY": "1"},
-    ) as child:
-        try:
-            for line in child.stdout:
-                dashboard.relay(line, entry)
-        except KeyboardInterrupt:
-            if child.poll() is None:
-                import signal
+class ChildProcesses:
+    def __init__(self):
+        self.lock = Lock()
+        self.children = set()
+        self.cancelled = False
 
-                child.send_signal(signal.SIGINT)
-            raise
-        return child.wait()
+    def run(self, command, dashboard, entry):
+        options = {"cwd": ROOT, "start_new_session": True}
+        if dashboard:
+            options.update(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                           errors="replace", env={**os.environ, "FPB_LOG_RELAY": "1"})
+        with self.lock:
+            if self.cancelled:
+                return 130
+            child = subprocess.Popen(command, **options)
+            self.children.add(child)
+        try:
+            with child:
+                if dashboard:
+                    for line in child.stdout:
+                        dashboard.relay(line, entry)
+                return child.wait()
+        finally:
+            with self.lock:
+                self.children.discard(child)
+
+    def stop(self):
+        with self.lock:
+            self.cancelled = True
+            children = tuple(self.children)
+
+        def send(child, sig):
+            try:
+                os.killpg(child.pid, sig)
+            except ProcessLookupError:
+                pass
+
+        for child in children:
+            send(child, signal.SIGINT)
+        deadline = perf_counter() + 5
+        for child in children:
+            try:
+                child.wait(timeout=max(0, deadline - perf_counter()))
+            except subprocess.TimeoutExpired:
+                send(child, signal.SIGKILL)
 
 
 def run(args):
@@ -455,94 +488,68 @@ def execute(args, output, state, log):
                         len(spec["image_ids"]), ", ".join(spec["configurations"]))
     started = perf_counter()
     previous_seconds = state.get("elapsed_seconds", 0)
-    try:
-        for stage, script in plan:
-            spec = inputs["e1" if stage == "e1" else "segmentation"]
-            entry = state["stages"][stage]
-            digest = stage_fingerprint(stage, spec)
-            if entry.get("configuration_sha256") not in (None, digest):
-                raise ValueError(f"Cannot resume {stage}: stage configuration changed")
-            if entry["status"] in DONE:
-                if stage == "e3" and (args.detector or args.e2_run):
-                    if e3_options(args, spec, state) != entry["options"]:
-                        raise ValueError("Cannot change the detector or baseline of completed E3")
-                if artifact_identity(Path(entry["result_dir"])) != entry["artifact_sha256"]:
-                    raise ValueError(f"Cannot reuse {stage}: result files changed")
-                log.logger.info("%s | Reusing completed results", stage.upper(),
-                                extra={"completed_stage": True})
-                continue
-            log.active = stage.upper()
-            stage_started = perf_counter()
-            if stage == "e2-s1" and args.reuse_e2:
-                path = args.reuse_e2.resolve(strict=True)
-                try:
-                    check_external_e2(path, spec, runtime)
-                    rows, failures = inspect_results(stage, path, spec)
-                except (OSError, ValueError, KeyError, TypeError, ImportError, csv.Error) as exc:
-                    entry.update(status="failed", error=str(exc), returncode=1)
-                    raise
-                entry.update(status="reused", result_dir=str(path), rows=rows, failures=failures,
-                             returncode=0, artifact_sha256=artifact_identity(path),
-                             configuration_sha256=digest, progress_index=entry["progress_total"])
-                publish(output, state)
-                continue
+    children = ChildProcesses()
+    pool = ThreadPoolExecutor(max_workers=2)
+    chains = [iter([item for item in plan if item[0] == "e1"]),
+              iter([item for item in plan if item[0] != "e1"])]
+    active = {}
+    errors = {}
 
-            if stage == "e3":
-                try:
-                    if "options" not in entry:
-                        entry["options"] = e3_options(args, spec, state)
-                    elif args.detector or args.e2_run:
-                        if e3_options(args, spec, state) != entry["options"]:
-                            raise ValueError("Cannot change E3 detector or baseline once launched")
-                except (OSError, ValueError, KeyError) as exc:
-                    entry.update(status="blocked", error=str(exc))
-                    state["status"] = "blocked"
-                    log.logger.error("%s | BLOCKED | %s", stage.upper(), exc)
-                    return 1
-            path = output / stage
-            command = stage_command(stage, script, args, spec, state, path, entry.get("options"))
-            entry.update(status="running", result_dir=str(path), configuration_sha256=digest,
-                         command=command)
-            entry.pop("error", None)
-            state["status"] = "running"
-            publish(output, state)
+    def run_timed(command, entry):
+        code = children.run(command, dashboard, entry)
+        return code, perf_counter(), datetime.now(timezone.utc).isoformat()
+
+    def advance(chain):
+        for stage, script in chain:
+            command, code = prepare_stage(stage, script, args, inputs, state, output, runtime, log)
+            if code:
+                errors[stage] = code
+                return
+            if command is None:
+                continue
+            entry = state["stages"][stage]
+            stage_started = perf_counter()
             if dashboard:
-                dashboard.active, dashboard.started = stage, stage_started
+                dashboard.active_stages[stage] = stage_started
             log.logger.info("%s | Starting", stage.upper())
-            try:
-                code = run_child(command, dashboard, entry)
-            finally:
+            future = pool.submit(run_timed, command, entry)
+            active[future] = (chain, stage, stage_started)
+            return
+
+    try:
+        for chain in chains:
+            advance(chain)
+        while active:
+            completed, _ = wait(tuple(active), return_when=FIRST_COMPLETED)
+            for future in sorted(completed, key=lambda item: active[item][1] == "e1"):
+                chain, stage, stage_started = active.pop(future)
+                entry = state["stages"][stage]
                 if dashboard:
-                    dashboard.active = None
-                entry["elapsed_seconds"] = entry.get("elapsed_seconds", 0) + perf_counter() - stage_started
-            code = 128 - code if code < 0 else code
-            entry.update(returncode=code)
-            try:
-                if code not in (0, 1):
-                    raise ValueError(f"Executor returned {code}")
-                rows, failures = inspect_results(stage, path, spec)
-                if bool(failures) != bool(code):
-                    raise ValueError("Executor exit status disagrees with recorded failures")
-            except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
-                reason = str(exc)
-                execution_log = path / "execution.log"
-                if code == 1 and isinstance(exc, FileNotFoundError) and execution_log.is_file():
-                    for line in reversed(execution_log.read_text(encoding="utf-8", errors="replace").splitlines()):
-                        if "Aborted |" in line:
-                            reason = line.split("Aborted | ", 1)[-1]
-                            break
-                entry.update(status="interrupted" if code == 130 else "failed", error=reason)
-                state["status"] = entry["status"]
-                log.logger.error("%s | Incomplete | %s", stage.upper(), reason)
-                return code or 1
-            entry.update(status="completed_with_failures" if failures else "completed",
-                         rows=rows, failures=failures, artifact_sha256=artifact_identity(path),
-                         progress_index=entry["progress_total"])
-            publish(output, state)
-            log.logger.info("%s | Completed | %d rows | %d failures | %.1f s",
-                            stage.upper(), rows, failures, entry["elapsed_seconds"],
-                            extra={"completed_stage": True})
-            log.active = None
+                    dashboard.active_stages.pop(stage, None)
+                try:
+                    code, finished_at, finished_at_utc = future.result()
+                except OSError as exc:
+                    entry.update(status="failed", error=str(exc), returncode=1)
+                    entry["elapsed_seconds"] = entry.get("elapsed_seconds", 0) + perf_counter() - stage_started
+                    log.logger.error("%s | Incomplete | %s", stage.upper(), exc)
+                    code = 1
+                else:
+                    entry["elapsed_seconds"] = entry.get("elapsed_seconds", 0) + finished_at - stage_started
+                    entry["attempt_finished_at"] = finished_at_utc
+                    spec = inputs["e1" if stage == "e1" else "segmentation"]
+                    code = finish_stage(stage, code, Path(entry["result_dir"]), spec, entry, output, state, log)
+                if code:
+                    errors[stage] = code
+                    publish(output, state)
+                else:
+                    advance(chain)
+        if errors:
+            statuses = {state["stages"][stage]["status"] for stage in errors}
+            state["status"] = ("interrupted" if "interrupted" in statuses else
+                               "failed" if "failed" in statuses else "blocked")
+            return 130 if state["status"] == "interrupted" else next(
+                errors[stage] for stage, _ in plan if stage in errors
+            )
         failures = sum(entry["failures"] for entry in state["stages"].values())
         state["status"] = "completed_with_failures" if failures else "completed"
         log.logger.info(
@@ -551,19 +558,109 @@ def execute(args, output, state, log):
         )
         return int(failures > 0)
     except KeyboardInterrupt:
+        children.stop()
         state["status"] = "interrupted"
         for entry in state["stages"].values():
             if entry["status"] == "running":
                 entry.update(status="interrupted", returncode=130)
         raise
     except Exception:
+        children.stop()
         state["status"] = "failed"
+        for entry in state["stages"].values():
+            if entry["status"] == "running":
+                entry.update(status="interrupted", returncode=130)
         raise
     finally:
+        pool.shutdown(cancel_futures=True)
+        if dashboard:
+            dashboard.active_stages.clear()
         state["elapsed_seconds"] = previous_seconds + perf_counter() - started
         log.logger.info("Total time: %.2f s | Status: %s", state["elapsed_seconds"], state["status"],
                         extra={"completed_stage": state["status"] in DONE})
         publish(output, state)
+
+
+def prepare_stage(stage, script, args, inputs, state, output, runtime, log):
+    spec = inputs["e1" if stage == "e1" else "segmentation"]
+    entry = state["stages"][stage]
+    digest = stage_fingerprint(stage, spec)
+    if entry.get("configuration_sha256") not in (None, digest):
+        raise ValueError(f"Cannot resume {stage}: stage configuration changed")
+    if entry["status"] in DONE:
+        if stage == "e3" and (args.detector or args.e2_run):
+            if e3_options(args, spec, state) != entry["options"]:
+                raise ValueError("Cannot change the detector or baseline of completed E3")
+        if artifact_identity(Path(entry["result_dir"])) != entry["artifact_sha256"]:
+            raise ValueError(f"Cannot reuse {stage}: result files changed")
+        log.logger.info("%s | Reusing completed results", stage.upper(),
+                        extra={"completed_stage": True})
+        return None, 0
+    if stage == "e2-s1" and args.reuse_e2:
+        path = args.reuse_e2.resolve(strict=True)
+        try:
+            check_external_e2(path, spec, runtime)
+            rows, failures = inspect_results(stage, path, spec)
+        except (OSError, ValueError, KeyError, TypeError, ImportError, csv.Error) as exc:
+            entry.update(status="failed", error=str(exc), returncode=1)
+            log.logger.error("%s | Incomplete | %s", stage.upper(), exc)
+            return None, 1
+        entry.update(status="reused", result_dir=str(path), rows=rows, failures=failures,
+                     returncode=0, artifact_sha256=artifact_identity(path),
+                     configuration_sha256=digest, progress_index=entry["progress_total"])
+        publish(output, state)
+        return None, 0
+
+    if stage == "e3":
+        try:
+            if "options" not in entry:
+                entry["options"] = e3_options(args, spec, state)
+            elif args.detector or args.e2_run:
+                if e3_options(args, spec, state) != entry["options"]:
+                    raise ValueError("Cannot change E3 detector or baseline once launched")
+        except (OSError, ValueError, KeyError) as exc:
+            entry.update(status="blocked", error=str(exc))
+            log.logger.error("%s | BLOCKED | %s", stage.upper(), exc)
+            return None, 1
+    path = output / stage
+    command = stage_command(stage, script, args, spec, state, path, entry.get("options"))
+    entry.update(status="running", result_dir=str(path), configuration_sha256=digest,
+                 command=command, attempt_started_at=datetime.now(timezone.utc).isoformat())
+    entry.pop("attempt_finished_at", None)
+    entry.pop("error", None)
+    state["status"] = "running"
+    publish(output, state)
+    return command, 0
+
+
+def finish_stage(stage, code, path, spec, entry, output, state, log):
+    code = 128 - code if code < 0 else code
+    entry.update(returncode=code)
+    try:
+        if code not in (0, 1):
+            raise ValueError(f"Executor returned {code}")
+        rows, failures = inspect_results(stage, path, spec)
+        if bool(failures) != bool(code):
+            raise ValueError("Executor exit status disagrees with recorded failures")
+    except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
+        reason = str(exc)
+        execution_log = path / "execution.log"
+        if code == 1 and isinstance(exc, FileNotFoundError) and execution_log.is_file():
+            for line in reversed(execution_log.read_text(encoding="utf-8", errors="replace").splitlines()):
+                if "Aborted |" in line:
+                    reason = line.split("Aborted | ", 1)[-1]
+                    break
+        entry.update(status="interrupted" if code == 130 else "failed", error=reason)
+        log.logger.error("%s | Incomplete | %s", stage.upper(), reason)
+        return code or 1
+    entry.update(status="completed_with_failures" if failures else "completed",
+                 rows=rows, failures=failures, artifact_sha256=artifact_identity(path),
+                 progress_index=entry["progress_total"])
+    publish(output, state)
+    log.logger.info("%s | Completed | %d rows | %d failures | %.1f s",
+                    stage.upper(), rows, failures, entry["elapsed_seconds"],
+                    extra={"completed_stage": True})
+    return 0
 
 
 def main():

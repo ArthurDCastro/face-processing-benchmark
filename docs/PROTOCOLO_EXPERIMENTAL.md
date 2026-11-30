@@ -300,7 +300,8 @@ Após resolver essas pendências, versionar uma configuração de referência e 
 A sequência manual de seleção, validação técnica, congelamento, execução
 final e auditoria está em [Configuração dos experimentos](CONFIGURACAO_EXPERIMENTOS.md#congelamento-e-execução-final).
 O orquestrador registra o protocolo e a configuração efetiva em
-`run_manifest.json`. A avaliação final integrada segue E1, E2-S1, E2-S2
-e E3. O C0 do E3 usa o E2-S1 da mesma execução. A retenção de alfa em
+`run_manifest.json`. Na execução integrada, E1 pode sobrepor-se a E2 ou E3. Os cenários
+do E2 precedem o E3. Para medir tempos isolados de E2-S2, execute esse
+cenário separadamente. O C0 do E3 usa o E2-S1 da mesma execução. A retenção de alfa em
 formato numérico é necessária para medir a região comum sem outra inferência
 de C0. O conjunto final fica reservado à avaliação.

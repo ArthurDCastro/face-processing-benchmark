@@ -193,7 +193,7 @@ explicitar o conjunto a processar.
 O executor percorre as mesmas imagens em sequência para cada método de
 base. Em cada grupo clássico, decodifica a imagem uma vez, reutiliza a
 predição de base no refinamento e carrega a referência uma vez, depois
-das predições. Essa ordem mantém somente um segmentador de base residente
+das predições. O fluxo neural mantém somente um segmentador de base residente
 por vez. Cada grupo reabre os pares do manifesto para evitar manter as
 imagens e referências de todo o conjunto na RAM. As máscaras 0/1 são
 avaliadas como alfa binário; as máscaras contínuas mantêm a precisão
@@ -367,6 +367,16 @@ Para valores que impeçam executar determinada tarefa, usar `null` (ou equivalen
 
 ## Orquestração de E1, E2 e E3
 
+O E1 roda em paralelo com o E2. Os cenários do E2 mantêm a ordem
+configurada. O E3 pode começar assim que os cenários selecionados do E2
+forem concluídos e auditados, mesmo com o E1 ainda em execução. Quando o
+E2 fica incompleto, o E3 aguarda uma retomada. As contagens e os limites
+de threads de cada executor continuam independentes.
+
+Para medir latência sem a carga concorrente do E1, use o executor
+independente do E2-S2. Indique nas análises se os tempos vieram de uma
+rodada integrada concorrente ou de uma rodada isolada.
+
 `scripts/run_all.py` usa 20 imagens técnicas da LFW e 20 pares do PPM-100
 em `test`. Em `ppm100` e `ppm500`, usa as 1.000 fontes LFW previstas pelo
 E1. O E2 e o E3 usam respectivamente o manifesto completo de 100 pares
@@ -479,7 +489,7 @@ manifesto com seu YAML e suas assinaturas efetivas. Campos indisponíveis ficam 
 `null`. A retomada compara essas identidades e os hashes dos resultados
 concluídos. Uma mudança relevante exige nova aprovação e outra execução.
 
-No modo final, o E1 integrado opera sem exportar imagens. O E2-S1
+Em `ppm100` e `ppm500`, o E1 integrado opera sem exportar imagens. No modo final, o E2-S1
 retém alfa numérico para reaproveitamento em C0. O E2-S2 faz a medição
 isolada em CPU conforme o YAML e o E3 usa YuNet. A auditoria confere
 integridade dos arquivos, cobertura, identidades, valores indefinidos,
@@ -515,8 +525,22 @@ avaliar o protocolo atual.
 
 ### Desempenho do E2
 
-E2 carrega um segmentador por vez e reutiliza a máscara inicial dos
-clássicos para as variantes refinadas. No cálculo pareado, a máscara
+Quando GrabCut e MBS estão selecionados no E2-S1 ou E2-S3, eles
+rodam em dois processos com uma thread de CPU cada. Cada processo
+reutiliza a máscara inicial do próprio método para o refinamento.
+O processo principal grava o diário e mantém até dois métodos
+ativos. GrabCut e MBS entram primeiro, seguidos de MODNet e BiRefNet
+Portrait. Quando qualquer método termina, a vaga liberada chama o
+próximo da fila. Assim, BiRefNet pode começar enquanto GrabCut
+ainda está ativo. Os neurais usam
+seus limites próprios do cenário e a sobreposição pode aumentar
+o consumo de RAM e VRAM. No E2-S1/S3, `--threads N` permite até N fotos
+simultâneas para GrabCut e BiRefNet, com uma thread nativa por foto
+e uma instância de cada modelo. MBS e MODNet preservam o agendamento
+anterior. No E2-S2, todos os métodos continuam sequenciais. A sobreposição dos clássicos reduz o tempo de parede
+potencial, e os tempos individuais podem refletir contenção de
+CPU e memória. E3 usa o limite de uma thread para os clássicos ao
+reutilizar C0 de uma rodada com essa configuração. No cálculo pareado, a máscara
 binária, o contorno e a zona de tolerância da referência são
 compartilhados dentro do mesmo grupo e foto. As métricas alfa reutilizam
 um buffer para erro absoluto e quadrático. As definições das seis

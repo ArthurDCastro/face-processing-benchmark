@@ -66,3 +66,38 @@ def prepared_window(samples, capacity, sender, receiver, *, on_prefill=None):
         remaining -= 1
         yield item
         schedule()
+
+
+class PreparationWindow:
+    """Keep credits tied to photos until the consumer releases them."""
+
+    def __init__(self, samples, capacity, sender, receiver, on_prefill):
+        from collections import deque
+
+        self.source = iter(samples)
+        self.sender = sender
+        self.receiver = receiver
+        self.in_transit = 0
+        self.ready = deque()
+        for _ in range(capacity):
+            self.release()
+        total = self.in_transit
+        for index in range(1, total + 1):
+            self.in_transit -= 1
+            item = receive(receiver)[1]
+            self.ready.append(item)
+            on_prefill(index, total, item)
+
+    def release(self):
+        item = next(self.source, None)
+        if item is not None:
+            self.sender.send(item)
+            self.in_transit += 1
+
+    def take(self, *, block):
+        if self.ready:
+            return self.ready.popleft()
+        if self.in_transit and (block or self.receiver.poll()):
+            self.in_transit -= 1
+            return receive(self.receiver)[1]
+        return None
