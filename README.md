@@ -38,17 +38,42 @@ python scripts/prepare_e1_samples.py
 | `ppm500` | 1.000 imagens da LFW | 500 pares do P3M-500-NP |
 
 ```bash
-python scripts/run_all.py --mode test --detector yunet --recompute-c0
+python scripts/run_all.py --mode test
 ```
 
-O exemplo usa YuNet como detector provisório e autoriza recalcular C0 no E3.
+O E3 usa YuNet por padrão. O `run_all.py` encaminha `--detector` ao E3.
+A comparação dos quatro detectores no E1 segue o protocolo.
+
+```bash
+python scripts/run_all.py --mode test --experiments e3 --detector scrfd
+```
+
+A inferência de C0 pertence ao E2.
 Use `--experiments e1 e2` para selecionar etapas ou `--resume` para retomar
 a última execução incompleta do modo. Os resultados numéricos e logs ficam
 em `results/benchmark/<modo>/run-*/`.
 
+No terminal interativo, as linhas de atividade mostram o progresso do
+modelo, como `[05/20]`. O rodapé em negrito mostra o progresso geral
+e o tempo decorrido, como `[E2] [05/80] 00:01:42`. Conclusões ficam em
+verde, avisos em amarelo e erros em vermelho. Use `NO_COLOR=1` para usar
+o formato simples.
+
+No `run_all`, o rodapé reúne o tempo total e o progresso de cada
+experimento. Verde indica concluído, amarelo em execução e a cor padrão
+em espera. O progresso do E2 soma os cenários selecionados. Ao concluir
+cada modelo, o log mostra o tempo de processamento após o carregamento
+e a média por imagem processada na sessão.
+
 Antes de usar `ppm500`, registre o detector escolhido no E1 e fixe a
 tolerância do Boundary F1, o aquecimento e o número de threads.
 [Configuração e retomada](docs/CONFIGURACAO_EXPERIMENTOS.md)
+
+O E1 exporta as imagens alinhadas em PNG por padrão. O CSV do E1
+registra o caminho em `output_image`. Use `--no-export-images` no
+executor `scripts/run_e1.py` para uma rodada apenas numérica. O E3 usa
+o detector escolhido no E1 e aplica o alinhamento às fotos do seu
+próprio dataset.
 
 ## Documentação
 

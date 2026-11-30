@@ -1,13 +1,15 @@
 """Check terminal and persisted progress without running an experiment."""
 
 import logging
+import io
+import re
 
 import pytest
 
 from face_processing_benchmark.evaluation.run_logging import Task, experiment_logging
 
 TASK = Task(12, 500, "lfw_id_12", "portrait.jpg", "GrabCut", "C2", "Closed-Form Matting")
-PREFIX = "[12/500] portrait.jpg (lfw_id_12) | GrabCut + Closed-Form Matting | Cropping"
+PREFIX = "[012/500] portrait.jpg (lfw_id_12) | GrabCut + Closed-Form Matting | Cropping"
 
 
 @pytest.mark.parametrize("level", ("DEBUG", "INFO", "WARNING", "ERROR"))
@@ -63,3 +65,30 @@ def test_logger_does_not_change_root_configuration():
         run.loaded("MODNet", 100, error=None, device="cpu", fallback="CUDA unavailable")
     assert root.handlers == handlers
     assert root.level == level
+
+
+def test_terminal_colors_and_total_time_leave_file_plain(monkeypatch, tmp_path):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+    stream = Terminal()
+    monkeypatch.setattr("sys.stderr", stream)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    path = tmp_path / "execution.log"
+    with experiment_logging("E2", path=path) as run:
+        task = Task(5, 20, "id", "portrait.jpg", "MBS", "C0", overall=(5, 80))
+        run.processing(task)
+        run.result(task, "ok", 20)
+        run.logger.warning("Warning")
+        run.logger.error("Error")
+        run.finish()
+
+    terminal = stream.getvalue()
+    assert "[E2] [05/20] portrait.jpg" in terminal
+    assert "\x1b[32m[E2] [05/20]" in terminal
+    assert "\x1b[33m[E2] Warning" in terminal
+    assert "\x1b[31m[E2] Error" in terminal
+    assert re.search(r"\x1b\[1m\[E2\] \[05/80\]  \d+:\d{2}:\d{2}\x1b\[0m$", terminal.rstrip())
+    assert "Total time:" in terminal
+    assert "\x1b[" not in path.read_text()

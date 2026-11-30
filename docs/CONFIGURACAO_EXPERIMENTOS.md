@@ -294,7 +294,7 @@ A validação final usa apenas o manifesto existente do P3M-500-NP.
   - **C0:** original.
   - **C1:** centralização com preenchimento.
   - **C2:** centralização por recorte.
-- Fixar um único detector de centralização, **escolhido com base em E1**, sem escolher o vencedor usando P3M-500-NP. Até a escolha, usar `null`/pendência explícita.
+- Fixar um único detector de centralização, **escolhido com base em E1**, sem escolher o vencedor usando P3M-500-NP. YuNet é o padrão provisório, com possibilidade de seleção explícita por CLI.
 - Aplicar à referência as transformações geométricas correspondentes às imagens, preservando o controle de pixels originais versus artificiais.
 - Comparar as mesmas regiões originais correspondentes em C0/C1/C2 e registrar também métricas na saída inteira como análise secundária.
 - Comparar qualidade, tempo da segmentação, tempo do pipeline e memória.
@@ -330,9 +330,7 @@ Para reutilizar C0, gere E2-S1 com `--retain-c0-alpha`. A opção preserva
 as predições originais em NPY e registra hashes da predição, da imagem e
 da referência. O E3 verifica essas identidades, configurações, código,
 checkpoints, definições de métricas e ambiente. Com `--e2-run`, uma
-incompatibilidade é registrada e a execução encerra. Para resultados
-antigos que só têm métricas numéricas, use `--recompute-c0`
-explicitamente. Mesmo quando a predição é reutilizada, a métrica na
+incompatibilidade é registrada e a execução encerra. Sem alfa verificável do E2, C0 e seus deltas pareados ficam indisponíveis. O E3 executa a inferência somente em C1 e C2. Mesmo quando a predição é reutilizada, a métrica na
 região comum é recalculada. A execução padrão do E2 permanece numérica.
 
 No YAML do E3, use `selection_status: selected_by_e1` e registre a
@@ -385,8 +383,7 @@ A detecção é compartilhada entre as duas estratégias e entre linhas
 com o mesmo `input_id`. O critério histórico de 15 px é restrito a saídas
 de 500 × 500. A taxa normalizada só é calculada após definir seu limiar.
 A seleção do detector e os desempates ainda exigem uma decisão com base
-nos resultados de centralização do E1. O workflow bloqueia o E3 sem
-detector configurado. Um detector especificado no CLI fica provisório.
+nos resultados de centralização do E1. O E3 usa YuNet por padrão. Um detector especificado no CLI fica provisório.
 
 O manifesto geral congela os insumos, as opções e a assinatura de ambiente.
 A retomada reutiliza etapas completas verificando os hashes de seus

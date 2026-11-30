@@ -5,6 +5,7 @@ import argparse
 import csv
 import fcntl
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -26,7 +27,9 @@ from run_e3 import DEFAULT_CONFIG as E3_CONFIG
 from run_e3 import DETECTORS
 from validate_e2_results import validate
 
-from face_processing_benchmark.evaluation.run_logging import LEVELS, experiment_logging
+from face_processing_benchmark.evaluation.run_logging import (
+    LEVELS, PROGRESS_PREFIX, TerminalProgress, clock_time, counter, experiment_logging,
+)
 
 ORDER = ("e1", "e2", "e3")
 SCENARIOS = ("E2-S1", "E2-S2")
@@ -200,19 +203,13 @@ def inspect_results(stage, path, inputs):
 
 
 def e3_options(args, inputs, state):
-    yaml_detector = load_yaml(E3_CONFIG, "experiment")["preprocessing"]["detector"]
-    if args.detector:
-        detector = ["--detector", args.detector]
-    elif yaml_detector.get("method_id") in DETECTORS:
-        detector = []
-    else:
-        raise ValueError("E3 needs an explicit fixed detector (--detector or E3 YAML); E1 selection is not automated")
-    if args.recompute_c0:
-        return [*detector, "--recompute-c0"]
-    source = args.e2_run or state["stages"].get("e2-s1", {}).get("result_dir")
-    if source is None or not baseline_ready(source, inputs):
-        raise ValueError("E3 needs verified E2 alpha (--e2-run) or explicit --recompute-c0")
-    return [*detector, "--e2-run", str(Path(source).resolve())]
+    options = ["--detector", args.detector] if args.detector else []
+    if args.e2_run:
+        return [*options, "--e2-run", str(args.e2_run.resolve())]
+    source = state["stages"].get("e2-s1", {}).get("result_dir")
+    if source and baseline_ready(source, inputs):
+        options.extend(("--e2-run", str(Path(source).resolve())))
+    return options
 
 
 def stage_command(stage, script, args, inputs, state, output, saved_options=None):
@@ -278,6 +275,75 @@ def stage_fingerprint(stage, inputs):
     return fingerprint((inputs, sha256(setup)))
 
 
+class BenchmarkDashboard:
+    def __init__(self, state, log):
+        self.state = state
+        self.log = log
+        self.active = None
+        self.started = 0.0
+        self.previous = state.get("elapsed_seconds", 0)
+
+    def __call__(self):
+        total = self.previous + self.log.elapsed
+        if self.state["status"] in DONE:
+            total = self.state.get("elapsed_seconds", total)
+        segments = [f"\x1b[1m[ALL] {clock_time(total)}\x1b[0m"]
+        for name in ORDER:
+            stages = [(key, entry) for key, entry in self.state["stages"].items()
+                      if key.split("-")[0] == name]
+            if not stages:
+                continue
+            elapsed = sum(entry.get("elapsed_seconds", 0) for _, entry in stages)
+            running = any(key == self.active for key, _ in stages)
+            completed = all(entry["status"] in DONE for _, entry in stages)
+            if running:
+                elapsed += perf_counter() - self.started
+            planned = sum(entry.get("progress_total", 0) for _, entry in stages)
+            finished = sum(entry.get("progress_index", 0) for _, entry in stages)
+            progress = f" {counter(finished, planned)}" if planned and (running or finished) else ""
+            label = f"[{name.upper()}]{progress} {clock_time(elapsed)}"
+            if completed or running:
+                label = f"\x1b[{32 if completed else 33}m{label}\x1b[0m"
+            segments.append(label)
+        return "  ".join(segments)
+
+    def relay(self, line, entry):
+        level, _, message = line.rstrip("\r\n").partition(" ")
+        if level not in LEVELS:
+            level, message = "INFO", line.rstrip("\r\n")
+        if match := PROGRESS_PREFIX.match(message):
+            index, total = map(int, match[2][1:-1].split("/"))
+            entry["progress_index"] = index
+            entry["progress_total"] = total
+        if message:
+            self.log.logger.log(
+                getattr(logging, level), "%s", message,
+                extra={"child_output": True, "completed_stage": any(
+                    marker in message for marker in (" | OK |", " | LOAD OK", " | MODEL COMPLETE", "] Completed |")
+                )},
+            )
+
+
+def run_child(command, dashboard, entry):
+    if dashboard is None:
+        return subprocess.run(command, cwd=ROOT, check=False).returncode
+    with subprocess.Popen(
+        command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, errors="replace", start_new_session=True,
+        env={**os.environ, "FPB_LOG_RELAY": "1"},
+    ) as child:
+        try:
+            for line in child.stdout:
+                dashboard.relay(line, entry)
+        except KeyboardInterrupt:
+            if child.poll() is None:
+                import signal
+
+                child.send_signal(signal.SIGINT)
+            raise
+        return child.wait()
+
+
 def run(args):
     root = (args.output_root / args.mode).resolve()
     previous = args.resume is not None
@@ -330,6 +396,17 @@ def execute(args, output, state, log):
     elif fingerprint((state["inputs"], state["environment"])) != fingerprint((inputs, runtime)):
         raise ValueError("Cannot resume: selection, input metadata, effective configuration or environment changed")
 
+    terminal = next((h for h in log.logger.handlers if isinstance(h, TerminalProgress)), None)
+    dashboard = BenchmarkDashboard(state, log) if terminal else None
+    if terminal is not None:
+        terminal.dashboard = dashboard
+    for stage, _ in plan:
+        spec = inputs["e1" if stage == "e1" else "segmentation"]
+        models = {name.removesuffix("_closed_form_matting") for name in spec["configurations"]}
+        entry = state["stages"][stage]
+        entry.setdefault("progress_total", len(spec["image_ids"]) * len(models))
+        if entry["status"] in DONE:
+            entry["progress_index"] = entry["progress_total"]
     log.logger.info("Mode: %s | Run directory: %s", args.mode, output)
     for stage, _ in plan:
         spec = inputs["e1" if stage == "e1" else "segmentation"]
@@ -345,12 +422,13 @@ def execute(args, output, state, log):
             if entry.get("configuration_sha256") not in (None, digest):
                 raise ValueError(f"Cannot resume {stage}: stage configuration changed")
             if entry["status"] in DONE:
-                if stage == "e3" and (args.detector or args.recompute_c0 or args.e2_run):
+                if stage == "e3" and (args.detector or args.e2_run):
                     if e3_options(args, spec, state) != entry["options"]:
                         raise ValueError("Cannot change the detector or baseline of completed E3")
                 if artifact_identity(Path(entry["result_dir"])) != entry["artifact_sha256"]:
                     raise ValueError(f"Cannot reuse {stage}: result files changed")
-                log.logger.info("%s | Reusing completed results", stage.upper())
+                log.logger.info("%s | Reusing completed results", stage.upper(),
+                                extra={"completed_stage": True})
                 continue
             log.active = stage.upper()
             stage_started = perf_counter()
@@ -364,7 +442,7 @@ def execute(args, output, state, log):
                     raise
                 entry.update(status="reused", result_dir=str(path), rows=rows, failures=failures,
                              returncode=0, artifact_sha256=artifact_identity(path),
-                             configuration_sha256=digest)
+                             configuration_sha256=digest, progress_index=entry["progress_total"])
                 publish(output, state)
                 continue
 
@@ -372,7 +450,7 @@ def execute(args, output, state, log):
                 try:
                     if "options" not in entry:
                         entry["options"] = e3_options(args, spec, state)
-                    elif args.detector or args.recompute_c0 or args.e2_run:
+                    elif args.detector or args.e2_run:
                         if e3_options(args, spec, state) != entry["options"]:
                             raise ValueError("Cannot change E3 detector or baseline once launched")
                 except (OSError, ValueError, KeyError) as exc:
@@ -387,10 +465,17 @@ def execute(args, output, state, log):
             entry.pop("error", None)
             state["status"] = "running"
             publish(output, state)
+            if dashboard:
+                dashboard.active, dashboard.started = stage, stage_started
             log.logger.info("%s | Starting", stage.upper())
-            code = subprocess.run(command, cwd=ROOT, check=False).returncode
+            try:
+                code = run_child(command, dashboard, entry)
+            finally:
+                if dashboard:
+                    dashboard.active = None
+                entry["elapsed_seconds"] = entry.get("elapsed_seconds", 0) + perf_counter() - stage_started
             code = 128 - code if code < 0 else code
-            entry.update(returncode=code, elapsed_seconds=perf_counter() - stage_started)
+            entry.update(returncode=code)
             try:
                 if code not in (0, 1):
                     raise ValueError(f"Executor returned {code}")
@@ -403,14 +488,19 @@ def execute(args, output, state, log):
                 log.logger.error("%s | Incomplete | %s", stage.upper(), exc)
                 return code or 1
             entry.update(status="completed_with_failures" if failures else "completed",
-                         rows=rows, failures=failures, artifact_sha256=artifact_identity(path))
+                         rows=rows, failures=failures, artifact_sha256=artifact_identity(path),
+                         progress_index=entry["progress_total"])
             publish(output, state)
             log.logger.info("%s | Completed | %d rows | %d failures | %.1f s",
-                            stage.upper(), rows, failures, entry["elapsed_seconds"])
+                            stage.upper(), rows, failures, entry["elapsed_seconds"],
+                            extra={"completed_stage": True})
             log.active = None
         failures = sum(entry["failures"] for entry in state["stages"].values())
         state["status"] = "completed_with_failures" if failures else "completed"
-        log.logger.info("All selected experiments completed | %d failed rows", failures)
+        log.logger.info(
+            "All selected experiments completed | %d failed rows", failures,
+            extra={"completed_stage": True},
+        )
         return int(failures > 0)
     except KeyboardInterrupt:
         state["status"] = "interrupted"
@@ -423,6 +513,8 @@ def execute(args, output, state, log):
         raise
     finally:
         state["elapsed_seconds"] = previous_seconds + perf_counter() - started
+        log.logger.info("Total time: %.2f s | Status: %s", state["elapsed_seconds"], state["status"],
+                        extra={"completed_stage": state["status"] in DONE})
         publish(output, state)
 
 
@@ -431,12 +523,10 @@ def main():
     parser.add_argument("--mode", choices=MODES, required=True)
     parser.add_argument("--experiments", choices=ORDER, nargs="+")
     parser.add_argument("--e2-scenarios", choices=SCENARIOS, nargs="+")
-    parser.add_argument("--detector", choices=DETECTORS)
+    parser.add_argument("--detector", choices=DETECTORS, help="Override the default detector for E3 only.")
     parser.add_argument("--retain-c0-alpha", action="store_true", default=None)
     parser.add_argument("--reuse-e2", type=Path, help="Reuse an audited E2-S1 result directory.")
-    baseline = parser.add_mutually_exclusive_group()
-    baseline.add_argument("--e2-run", type=Path, help="Verified retained E2-S1 alpha for E3.")
-    baseline.add_argument("--recompute-c0", action="store_true")
+    parser.add_argument("--e2-run", type=Path, help="Verified retained E2-S1 alpha for E3.")
     parser.add_argument("--resume", nargs="?", const="latest", metavar="RUN_DIR")
     parser.add_argument("--output-root", type=Path, default=ROOT / "results/benchmark")
     parser.add_argument("--warmup", type=int)

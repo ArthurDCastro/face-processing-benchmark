@@ -10,7 +10,7 @@ configuration_ids_from: e2_background_removal.configurations
 final_sample_ids_from: e2_background_removal.modes.final_evaluation
 preprocessing:
   detector:
-    method_id: null # TODO: Select one detector using E1 only.
+    method_id: yunet # Provisional default; override with --detector.
     selection_status: provisional
     selection_evidence: null # Record the E1 result when the detector has been selected.
     selection_experiment_id: e1_centering

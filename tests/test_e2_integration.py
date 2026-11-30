@@ -178,7 +178,7 @@ def test_numeric_cli_integrates_six_configurations_and_loads_sequentially(
     log = (output / "execution.log").read_text()
     for messages in (terminal, log):
         assert "Starting experiment | 1 images | 6 configurations" in messages
-        assert "[1/1] image.png (sample) | MODNet | Original | OK" in messages
+        assert "[3/4] [1/1] image.png (sample) | MODNet | Original | OK" in messages
         assert "[1/1] image.png (sample) | GrabCut + Closed-Form Matting | Original | START" in messages
         assert "Original | ERROR" in messages
         assert "Completed | 6/6 configurations | 2 failures" in messages

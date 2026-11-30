@@ -170,7 +170,7 @@ def error_record(config: Configuration, stage: str, error: str) -> dict:
 
 def image_records(
     samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
-    refiner_error, threshold, tolerance, log, performance, done, retain_dir=None,
+    refiner_error, threshold, tolerance, log, performance, done, retain_dir=None, *, overall_offset=0, overall_total=None,
 ):
     total = len(samples)
     repetitions = performance["repetitions"] if performance else 1
@@ -184,6 +184,7 @@ def image_records(
             cfg.identifier: Task(
                 index, total, image_id, Path(relative_image).name, METHOD_NAMES[cfg.method], "C0",
                 "Closed-Form Matting" if cfg.refined else None,
+                overall=(overall_offset + index, overall_total or total),
             )
             for cfg in configurations
         }
@@ -470,12 +471,17 @@ def execute(
                 store.set("refiner", {
                     **signature, "load_ms": load_ms, "load_times_ms": [*load_times, load_ms],
                 })
-            for name, configurations in remaining.items():
+            for model_index, name in enumerate(grouped):
+                if name not in remaining:
+                    continue
+                configurations = remaining[name]
                 run_method(
                     args, name, configurations, registry, paths["methods"], common["seed"],
                     samples, dataset, dataset_root, threshold, tolerance, refiner, refiner_error,
                     log, performance, pending[name], store,
                     output if identity["retain_c0_alpha"] else None,
+                    overall_offset=model_index * len(samples),
+                    overall_total=len(grouped) * len(samples),
                 )
         finally:
             failures = export_results(output, common, identity, store)
@@ -513,7 +519,7 @@ def runtime_signature(parameters, checkpoint_id, segmenter):
 
 def run_method(
     args, name, configurations, registry, methods_path, seed, samples, dataset, dataset_root,
-    threshold, tolerance, refiner, refiner_error, log, performance, done, store, retain_dir,
+    threshold, tolerance, refiner, refiner_error, log, performance, done, store, retain_dir, *, overall_offset, overall_total,
 ):
     load_error = checkpoint_id = fallback = segmenter = None
     parameters = None
@@ -560,9 +566,12 @@ def run_method(
     }
     quiet = performance is not None
     totals = {}
+    model_started = perf_counter()
+    processed = set()
     for rep, rows, tasks in image_records(
         samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
         refiner_error, threshold, tolerance, log, performance, done, retain_dir=retain_dir,
+        overall_offset=overall_offset, overall_total=overall_total,
     ):
         for row in rows:
             config_id = row["configuration_id"]
@@ -579,6 +588,7 @@ def run_method(
             if quiet:
                 row["repetition"] = rep
         store.save(name, rows[0]["image_id"], rep, rows)
+        processed.add(rows[0]["image_id"])
         for row in rows:
             if quiet and row.get("total_ms") is not None:
                 totals.setdefault(row["configuration_id"], []).append(row["total_ms"])
@@ -592,9 +602,11 @@ def run_method(
                 log.logger.info(
                     "%s | %d new repetitions | %.0f ms mean",
                     tasks[config_id], len(timings), sum(timings) / len(timings),
+                    extra={"completed_stage": True},
                 )
             totals.clear()
         log.active = None
+    log.model_finished(METHOD_NAMES[name], perf_counter() - model_started, len(processed))
 
 
 def export_results(output, common, identity, store) -> int:

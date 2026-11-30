@@ -49,6 +49,7 @@ from face_processing_benchmark.methods.alignment.cropping import CroppingAligner
 from face_processing_benchmark.methods.alignment.padding import PaddingAligner, PaddingConfig
 
 DEFAULT_CONFIG = ROOT / "configs/experiments/e3_preprocessing_effect.yaml"
+DEFAULT_DETECTOR = "yunet"
 DETECTORS = ("viola_jones", "hog_svm", "yunet", "scrfd")
 FIELDS = tuple(field for field in E2_FIELDS if field not in METRICS) + (
     "detector_used", "detection_status", "detection_ms", "alignment_ms", "preprocessing_ms",
@@ -135,10 +136,17 @@ def condition_records(
 
     for condition in CONDITIONS:
         shape = geometry["conditions"][condition]
-        log.processing(tasks[condition, configs[0].identifier])
+        if condition != "C0":
+            log.processing(tasks[condition, configs[0].identifier])
         result_rows = None
         output = aligned.pop(condition, None)
-        if shape["status"] != "ok":
+        if condition == "C0" and baseline is None:
+            result_rows = [{
+                "configuration_id": cfg.identifier, "output_semantics": cfg.semantics,
+                "status": "unavailable", "failure_stage": "e2_baseline",
+                "error_reason": "No verified E2-S1 alpha was supplied; C0 inference belongs to E2",
+            } for cfg in configs]
+        elif shape["status"] != "ok":
             result_rows = [error_record(cfg, shape["stage"], shape["error"]) for cfg in configs]
         elif model_error is not None:
             result_rows = [error_record(cfg, "model_load", model_error) for cfg in configs]
@@ -308,10 +316,11 @@ def run(args):
 
     preprocessing = experiment["preprocessing"]
     detector_settings = preprocessing["detector"]
-    detector_id = args.detector or detector_settings["method_id"]
+    detector_id = args.detector or detector_settings.get("method_id") or DEFAULT_DETECTOR
     if detector_id not in DETECTORS:
         raise ValueError("Select one fixed detector with --detector or the E3 YAML")
-    selection = "provisional" if args.detector else detector_settings.get("selection_status", "provisional")
+    selection = ("provisional" if args.detector or not detector_settings.get("method_id")
+                 else detector_settings.get("selection_status", "provisional"))
     evidence = detector_settings.get("selection_evidence") if selection == "selected_by_e1" else None
     if selection not in ("provisional", "selected_by_e1") or (selection == "selected_by_e1" and not evidence):
         raise ValueError("Record the E1 evidence before marking a detector as selected by E1")
@@ -375,7 +384,9 @@ def run(args):
     with experiment_logging("E3", args.log_level, output / "execution.log" if args.log_file else None) as log:
         log.logger.info("Run directory: %s | Detector: %s (%s)", output, detector_id, selection)
         baseline = Baseline(args.e2_run, identity) if args.e2_run else None
-        identity["baseline"] = baseline.identity if baseline else "recompute_c0"
+        identity["baseline"] = baseline.identity if baseline else "e2_baseline_unavailable"
+        if baseline is None:
+            log.logger.warning("C0 results and paired deltas unavailable without verified E2-S1 alpha")
         with journal(output, identity, resume=bool(args.resume)) as store:
             log.start(len(samples), len(configs) * 3)
             if selection == "provisional":
@@ -439,9 +450,15 @@ def process_blocks(
 
     size = identity["block_size"]
     dataset = identity["dataset"]
+    model_times = Counter()
+    model_images = Counter()
+    last_pending = {
+        name: max((i for i, sample in enumerate(samples, 1) if (sample[0], 1) not in done[name]), default=0)
+        for name in groups
+    }
     for start in range(0, len(samples), size):
         block = list(enumerate(samples[start:start + size], start + 1))
-        for name, configs in groups.items():
+        for model_index, (name, configs) in enumerate(groups.items()):
             selected = [(index, sample) for index, sample in block if (sample[0], 1) not in done[name]]
             if not selected:
                 continue
@@ -474,11 +491,17 @@ def process_blocks(
                     {"load_ms": elapsed, "error": model_error},
                 ],
             })
+            model_started = perf_counter()
             for index, (image_id, relative_image, relative_reference) in selected:
+                overall = (
+                    start * len(groups) + model_index * len(block) + index - start,
+                    len(samples) * len(groups),
+                )
                 tasks = {
                     (condition, cfg.identifier): Task(
                         index, len(samples), image_id, Path(relative_image).name,
                         METHOD_NAMES[name], condition, "Closed-Form Matting" if cfg.refined else None,
+                        overall=overall,
                     ) for condition in CONDITIONS for cfg in configs
                 }
                 first_task = tasks["C0", configs[0].identifier]
@@ -493,7 +516,7 @@ def process_blocks(
                     geometry, aligned = cached_image(
                         image_id, image, store, detector, aligners, log,
                         Task(index, len(samples), image_id, Path(relative_image).name,
-                             f"Detector {identity['detector']['method_id']}", "C1/C2"),
+                             f"Detector {identity['detector']['method_id']}", "C1/C2", overall=overall),
                     )
 
                     @cache
@@ -526,6 +549,10 @@ def process_blocks(
                         stage=row.get("failure_stage"), reason=row.get("error_reason"),
                     )
                 log.active = None
+            model_times[name] += perf_counter() - model_started
+            model_images[name] += len(selected)
+            if selected[-1][0] == last_pending[name]:
+                log.model_finished(METHOD_NAMES[name], model_times[name], model_images[name])
             del segmenter
 
 
@@ -535,7 +562,7 @@ def main():
     parser.add_argument("--e2-config", type=Path, default=E2_CONFIG)
     parser.add_argument("--mode", choices=("technical_validation", "full_development", "final_evaluation"),
                         default="technical_validation")
-    parser.add_argument("--detector", choices=DETECTORS, help="Explicit provisional detector.")
+    parser.add_argument("--detector", choices=DETECTORS, help="Override the default YuNet detector (provisional).")
     parser.add_argument("--configuration", action="append", default=[])
     parser.add_argument("--block-size", type=int)
     parser.add_argument("--output-root", type=Path)
@@ -543,9 +570,7 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--log-level", type=str.upper, choices=LEVELS, default="INFO")
     parser.add_argument("--log-file", action=argparse.BooleanOptionalAction, default=True)
-    baseline = parser.add_mutually_exclusive_group(required=True)
-    baseline.add_argument("--e2-run", type=Path, help="Use verified retained E2-S1 alpha.")
-    baseline.add_argument("--recompute-c0", action="store_true", help="Explicitly run C0 in E3.")
+    parser.add_argument("--e2-run", type=Path, help="Use verified retained E2-S1 alpha for C0.")
     subset = parser.add_mutually_exclusive_group(required=True)
     subset.add_argument("--image-id")
     subset.add_argument("--limit", type=int)

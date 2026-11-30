@@ -15,6 +15,7 @@ from tempfile import mkdtemp
 from time import perf_counter
 
 import yaml
+import cv2
 from _e2_environment import environment
 from _e2_results import fingerprint, journal, new_run_dir, sha256, write_csv, write_json
 from create_test_samples import raw_file, read_samples
@@ -35,7 +36,7 @@ FIELDS = (
     "face_count", "crop_valid", "error_px", "error_normalized", "success_15px",
     "success_normalized", "output_width", "output_height", "retained_area_ratio",
     "relative_face_scale", "artificial_pixels_ratio", "inference_ms", "alignment_ms",
-    "total_ms", "process_peak_rss_mib", "status", "failure_stage", "error_reason",
+    "total_ms", "process_peak_rss_mib", "output_image", "status", "failure_stage", "error_reason",
 )
 
 
@@ -97,7 +98,7 @@ def score_alignment(result, reference, target, historical, threshold, strategy, 
     }
 
 
-def evaluate(transformed, detect, aligners, reference, target, historical, threshold):
+def evaluate(transformed, detect, aligners, reference, target, historical, threshold, *, save=None):
     base = {"detected": False, "face_count": 0}
     start = perf_counter()
     try:
@@ -129,9 +130,29 @@ def evaluate(transformed, detect, aligners, reference, target, historical, thres
                 row.update(score_alignment(
                     aligned, reference, target, historical, threshold, strategy, transformed.shape,
                 ), status="ok")
+                if save is not None:
+                    try:
+                        row["output_image"] = save(strategy, aligned.image)
+                    except PROCESSING_ERRORS as exc:
+                        row.update(status="error", failure_stage="image_export", error_reason=str(exc))
             row.update(alignment_ms=elapsed, total_ms=detection_ms + elapsed)
         row.update(processing_memory(None))
         yield row
+
+
+def save_aligned(output, detector, input_id, strategy, rgb):
+    key = fingerprint((detector, input_id, strategy))
+    relative = Path("images") / detector / strategy / f"{key}.png"
+    path = output / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp.png")
+    try:
+        if not cv2.imwrite(str(temporary), cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+            raise OSError(f"Could not export aligned image: {relative}")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return relative.as_posix()
 
 
 def export(output, store, identity):
@@ -178,6 +199,7 @@ def run(args):
         "detectors": experiment["method_ids"], "strategies": STRATEGIES,
         "expected_rows": sum(map(len, selected.values())) * len(experiment["method_ids"]) * len(STRATEGIES),
         "environment": environment(ROOT), "threshold": threshold,
+        "export_images": getattr(args, "export_images", True),
     }
     if args.resume:
         output = args.resume.resolve(strict=True)
@@ -197,7 +219,7 @@ def run(args):
             log.logger.info("Starting experiment | %d LFW sources | %d planned rows", len(selected), log.total)
             write_json(output / "config.json", identity)
             try:
-                for detector in identity["detectors"]:
+                for model_index, detector in enumerate(identity["detectors"]):
                     done = store.done(detector)
                     if len(done) == len(selected):
                         continue
@@ -216,12 +238,18 @@ def run(args):
                     if done and fingerprint(previous) != fingerprint(signature):
                         raise ValueError(f"Cannot resume: detector changed for {detector}")
                     store.set(f"detector:{detector}", signature)
+                    model_started = perf_counter()
+                    processed = 0
                     for index, (image_id, variants) in enumerate(selected.items(), 1):
                         if (image_id, 1) in done:
                             continue
                         rows = []
                         filename = variants[0]["image"]
-                        task = Task(index, len(selected), image_id, Path(filename).name, detector, "Synthetic")
+                        task = Task(
+                            index, len(selected), image_id, Path(filename).name, detector, "Synthetic",
+                            overall=(model_index * len(selected) + index,
+                                     len(identity["detectors"]) * len(selected)),
+                        )
                         log.processing(task)
                         started = perf_counter()
                         try:
@@ -233,7 +261,13 @@ def run(args):
                                 first = repeats[0]
                                 prepared = render_variant(rgb, first, size)
                                 reference = float(first["reference_x"]), float(first["reference_y"])
-                                scores = list(evaluate(prepared, detect, aligners, reference, target, historical, threshold))
+                                def save(strategy, aligned):
+                                    return save_aligned(output, detector, first["input_id"], strategy, aligned)
+
+                                scores = list(evaluate(
+                                    prepared, detect, aligners, reference, target, historical, threshold,
+                                    save=save if identity["export_images"] else None,
+                                ))
                                 for variant in repeats:
                                     rows.extend(result_row(variant, detector, common["seed"], score)
                                                 for score in scores)
@@ -243,6 +277,7 @@ def run(args):
                                 "error_reason": str(exc), "success_normalized": False if threshold is not None else None,
                             }) for v in variants for strategy in STRATEGIES]
                         store.save(detector, image_id, 1, rows)
+                        processed += 1
                         failures = sum(row["status"] == "error" for row in rows)
                         log.completed += len(rows)
                         log.failures += failures
@@ -250,12 +285,14 @@ def run(args):
                             logging.WARNING if failures else logging.INFO,
                             "%s | %d combinations | %d failures | %.0f ms",
                             task, len(rows), failures, (perf_counter() - started) * 1000,
+                            extra={"completed_stage": not failures},
                         )
                         for row in rows:
                             if row["status"] == "error":
                                 log.logger.debug("%s | %s | %s: %s", task, row["sample_id"],
                                                  row["failure_stage"], row["error_reason"])
                         log.active = None
+                    log.model_finished(detector, perf_counter() - model_started, processed)
                     del detect
                     model = None
             finally:
@@ -274,6 +311,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--technical", action="store_true")
+    parser.add_argument("--export-images", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--log-level", choices=LEVELS, default="INFO")

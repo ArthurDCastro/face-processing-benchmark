@@ -143,8 +143,17 @@ def test_e2_retained_alpha_is_reused_and_resume_skips_valid_groups(monkeypatch, 
     assert segmenter.segment.call_count == 3 and build.call_count == 2
     assert detect.call_count == 1
 
+    args.resume, args.e2_run, args.detector = None, None, None
+    default_run, failures = e3.run(args)
+    assert failures == 0 and segmenter.segment.call_count == 5
+    with (default_run / "per_image_condition.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert {row["detector_used"] for row in rows} == {"yunet"}
+    assert {row["status"] for row in rows if row["condition"] == "C0"} == {"unavailable"}
+    args.e2_run = baseline
+
     (tmp_path / "alpha.png").write_bytes(b"changed reference")
     args.resume = None
     with pytest.raises(ValueError, match="reference bytes changed"):
         e3.run(args)
-    assert segmenter.segment.call_count == 3
+    assert segmenter.segment.call_count == 5

@@ -21,7 +21,7 @@ def options(tmp_path, **changes):
     return argparse.Namespace(**{
         "mode": "test", "output_root": tmp_path, "resume": None, "experiments": None,
         "e2_scenarios": None, "log_level": "ERROR", "retain_c0_alpha": None,
-        "detector": "yunet", "e2_run": None, "recompute_c0": True,
+        "detector": "yunet", "e2_run": None,
         "reuse_e2": None, "warmup": 2, "repetitions": None, "threads": 1, **changes,
     })
 
@@ -97,6 +97,7 @@ def simulated(cli, monkeypatch):
         calls.append((Path(command[2]).name, path.name, command[3:]))
         (path / "progress.sqlite3").touch()
         (path / "summary.json").write_text("{}")
+        (path / "config.json").write_text("{}")
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(cli.subprocess, "run", launch)
@@ -123,9 +124,9 @@ def test_order_arguments_manifest_and_resume(cli, simulated, tmp_path, monkeypat
     assert "--technical" in calls[0][2]
     assert ["--warmup", "2"] == calls[2][2][calls[2][2].index("--warmup"):][:2]
     monkeypatch.setattr(cli.subprocess, "run", launch)
-    assert cli.run(options(tmp_path, resume="latest", detector=None, recompute_c0=False)) == 0
+    assert cli.run(options(tmp_path, resume="latest", detector=None)) == 0
     assert [stage for _, stage, _ in calls] == ["e1", "e2-s1", "e2-s2", "e3", "e3"]
-    assert "--resume" in calls[-1][2] and "--recompute-c0" in calls[-1][2]
+    assert "--resume" in calls[-1][2] and "--detector" in calls[-1][2]
     assert cli.read_json(output / "summary.json")["status"] == "completed"
 
 
@@ -143,13 +144,42 @@ def test_partial_selection_and_external_reuse(cli, simulated, tmp_path, monkeypa
     assert cli.read_json(output / "manifest.json")["stages"]["e2-s1"]["status"] == "reused"
 
 
-def test_missing_detector_blocks_e3_without_launch(cli, simulated, tmp_path, monkeypatch):
+def test_e3_uses_default_detector_without_e2_alpha(cli, simulated, tmp_path):
     calls, _ = simulated
-    monkeypatch.setattr(cli, "load_yaml", lambda *_: {"preprocessing": {"detector": {"method_id": None}}})
-    assert cli.run(options(tmp_path, experiments=["e3"], detector=None)) == 1
-    output, = (tmp_path / "test").iterdir()
-    assert cli.read_json(output / "summary.json")["stages"]["e3"]["status"] == "blocked"
-    assert calls == []
+    assert cli.run(options(tmp_path, experiments=["e3"], detector=None)) == 0
+    _, stage, command = calls[0]
+    assert stage == "e3"
+    assert "--detector" not in command and "--e2-run" not in command
+
+
+def test_detector_override_is_forwarded_only_to_e3(cli, simulated, tmp_path):
+    calls, _ = simulated
+    assert cli.run(options(tmp_path, experiments=["e1", "e3"], detector="scrfd")) == 0
+    assert "--detector" not in calls[0][2]
+    command = calls[1][2]
+    index = command.index("--detector")
+    assert command[index + 1] == "scrfd"
+
+
+def test_dashboard_tracks_stage_progress_colors_and_time(cli, monkeypatch):
+    state = {
+        "status": "running", "elapsed_seconds": 10,
+        "stages": {
+            "e1": {"status": "completed", "progress_index": 80, "progress_total": 80,
+                   "elapsed_seconds": 114},
+            "e2-s1": {"status": "running", "progress_total": 80},
+            "e3": {"status": "pending", "progress_total": 80},
+        },
+    }
+    log = SimpleNamespace(logger=Mock(), elapsed=311)
+    dashboard = cli.BenchmarkDashboard(state, log)
+    dashboard.active, dashboard.started = "e2-s1", 100
+    monkeypatch.setattr(cli, "perf_counter", lambda: 307)
+    dashboard.relay("INFO [E2] [23/80] [03/20] portrait.jpg | START\n", state["stages"]["e2-s1"])
+    assert "\x1b[1m[ALL] 00:05:21\x1b[0m" in dashboard()
+    assert "\x1b[32m[E1] [80/80] 00:01:54\x1b[0m" in dashboard()
+    assert "\x1b[33m[E2] [23/80] 00:03:27\x1b[0m" in dashboard()
+    assert dashboard().endswith("[E3] 00:00:00")
 
 
 def test_executor_signal_exit_is_propagated(cli, simulated, tmp_path, monkeypatch):
