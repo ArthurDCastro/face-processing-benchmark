@@ -489,7 +489,8 @@ manifesto com seu YAML e suas assinaturas efetivas. Campos indisponíveis ficam 
 `null`. A retomada compara essas identidades e os hashes dos resultados
 concluídos. Uma mudança relevante exige nova aprovação e outra execução.
 
-Em `ppm100` e `ppm500`, o E1 integrado opera sem exportar imagens. No modo final, o E2-S1
+O E1 integrado opera sem exportar imagens em todos os modos. Na execução direta
+com `run_e1.py`, a exportação requer `--export-images`. No modo final, o E2-S1
 retém alfa numérico para reaproveitamento em C0. O E2-S2 faz a medição
 isolada em CPU conforme o YAML e o E3 usa YuNet. A auditoria confere
 integridade dos arquivos, cobertura, identidades, valores indefinidos,

@@ -219,7 +219,7 @@ def run(args):
         "detectors": experiment["method_ids"], "strategies": STRATEGIES,
         "expected_rows": sum(map(len, selected.values())) * len(experiment["method_ids"]) * len(STRATEGIES),
         "environment": environment(ROOT), "threshold": threshold,
-        "export_images": getattr(args, "export_images", True),
+        "export_images": getattr(args, "export_images", False),
     }
     if args.resume:
         output = args.resume.resolve(strict=True)
@@ -334,7 +334,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--technical", action="store_true")
-    parser.add_argument("--export-images", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--export-images", action=argparse.BooleanOptionalAction, default=False)
     parser.add_argument("--run-dir", type=Path)
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--log-level", choices=LEVELS, default="INFO")

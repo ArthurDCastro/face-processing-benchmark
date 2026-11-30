@@ -26,14 +26,12 @@ def options(tmp_path, **changes):
     })
 
 
-@pytest.mark.parametrize(("mode", "disables_export"), [
-    ("test", False), ("ppm100", True), ("ppm500", True),
-])
-def test_e1_image_export_by_mode(cli, tmp_path, mode, disables_export):
+@pytest.mark.parametrize("mode", ["test", "ppm100", "ppm500"])
+def test_e1_disables_image_export(cli, tmp_path, mode):
     command = cli.stage_command(
         "e1", ROOT / "scripts/run_e1.py", options(tmp_path, mode=mode), {}, {}, tmp_path / "e1",
     )
-    assert ("--no-export-images" in command) == disables_export
+    assert "--no-export-images" in command
 
 
 @pytest.mark.parametrize(("mode", "submode", "dataset", "count", "lfw_count"), [

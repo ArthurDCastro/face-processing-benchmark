@@ -230,9 +230,9 @@ def e3_options(args, inputs, state):
 def stage_command(stage, script, args, inputs, state, output, saved_options=None):
     common = ["--log-level", args.log_level]
     if stage == "e1":
-        options = ["--technical"] if args.mode == "test" else []
-        if args.mode in ("ppm100", "ppm500"):
-            options.append("--no-export-images")
+        options = ["--no-export-images"]
+        if args.mode == "test":
+            options.append("--technical")
     elif stage == "e3":
         options = ["--mode", inputs["mode"], "--all", *(
             saved_options if saved_options is not None else e3_options(args, inputs, state)
