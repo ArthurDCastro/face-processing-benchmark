@@ -28,7 +28,7 @@ classical_refinement:
     erosion_kernel_size: 3
     dilation_kernel_size: 3
     unknown_band_radius_px: 4 # Added to each kernel radius in original-image pixels.
-  development_boundary_tolerance_px: 2 # PPM-100 comparison only.
+  development_unknown_band_radii_px: [4, 8, 12]
 scenarios:
   E2-S1:
     purpose: quality
@@ -43,8 +43,7 @@ scenarios:
 evaluation:
   metrics_from: common.policies.segmentation.metrics
   primary_region: original_image
-  final_boundary_tolerance_px: null # Freeze on the development set before final evaluation.
-  stratification_rules: null # TODO: Define reproducible strata if T2.3 is included.
+  stratification_rules: [method, configuration_id, refined]
 outputs:
   per_sample:
     file: per_image.csv

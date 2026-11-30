@@ -6,7 +6,9 @@ import platform
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from subprocess import run
 
+from _benchmark_threads import THREAD_VARIABLES
 from _e2_results import fingerprint
 from create_test_samples import raw_file
 
@@ -14,8 +16,9 @@ from create_test_samples import raw_file
 def environment(root: Path) -> dict:
     versions = {}
     for package in (
-        "numpy", "opencv-python-headless", "torch", "torchvision", "transformers",
-        "dlib", "onnxruntime", "pymatting", "numba", "scipy", "timm", "kornia", "einops", "safetensors",
+        "numpy", "opencv-python-headless", "opencv-python", "torch", "torchvision", "transformers",
+        "dlib", "onnxruntime", "onnxruntime-gpu", "pymatting", "numba", "scipy", "timm", "kornia",
+        "einops", "safetensors", "huggingface-hub", "pillow", "pyyaml", "psutil",
     ):
         try:
             versions[package] = version(package)
@@ -35,17 +38,20 @@ def environment(root: Path) -> dict:
 
     files = sorted((root / "src/face_processing_benchmark").rglob("*.py"))
     files.extend(sorted(path for path in (root / "scripts").glob("*.py")
-                        if path.name == "run_all.py" or any(tag in path.name for tag in ("e1", "e2", "e3"))))
+                        if not path.name.startswith("test_")))
     code = hashlib.sha256()
     for path in files:
         code.update(path.relative_to(root).as_posix().encode())
         code.update(hashlib.sha256(path.read_bytes()).digest())
+    try:
+        git = run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=False)
+        commit = git.stdout.strip() if git.returncode == 0 else None
+    except OSError:
+        commit = None
     return {
-        "os": platform.platform(), "cpu": cpu, "logical_cpus": os.cpu_count(),
+        "git_commit": commit, "os": platform.platform(), "cpu": cpu, "logical_cpus": os.cpu_count(),
         "ram_mib": ram, "python": sys.version, "packages": versions, "source_sha256": code.hexdigest(),
-        "thread_environment": {key: os.environ.get(key) for key in (
-            "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS",
-        )},
+        "thread_environment": {key: os.environ.get(key) for key in THREAD_VARIABLES},
     }
 
 

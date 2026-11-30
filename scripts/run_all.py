@@ -15,8 +15,15 @@ from pathlib import Path
 from tempfile import mkdtemp
 from time import perf_counter
 
+if __name__ == "__main__":
+    from _benchmark_threads import configure_native_cpu
+
+    configure_native_cpu()
+
 import yaml
+from _benchmark_threads import THREAD_VARIABLES
 from _e2_environment import environment, input_identity
+from _run_manifest import capture
 from _e2_results import fingerprint, sha256, write_json
 from create_test_samples import read_samples, unique_candidates
 from run_e1 import DEFAULT_CONFIG as E1_CONFIG
@@ -112,7 +119,7 @@ def baseline_ready(path, inputs):
     files = cfg["output_files"]
     with (path / files.get("quality", files["results"])).open(newline="", encoding="utf-8") as stream:
         keys = {(row["image_id"], row["configuration_id"]) for row in csv.DictReader(stream)
-                if row["status"] in ("ok", "skipped_uniform") and row.get("alpha_sha256")}
+                if row["status"] == "error" or row.get("alpha_sha256")}
     return all((image, cfg_id) in keys for image in inputs["image_ids"]
                for cfg_id in inputs["configurations"])
 
@@ -120,6 +127,7 @@ def baseline_ready(path, inputs):
 def check_external_e2(path, inputs, current_environment):
     _, _, _, failures = validate(path)
     config = read_json(path / "config.json")
+    current_environment = {**current_environment, "thread_environment": dict.fromkeys(THREAD_VARIABLES, "1")}
     expected = {
         "scenario": "E2-S1", "mode": inputs["mode"], "dataset": inputs["dataset"],
         "image_ids": inputs["image_ids"], "manifest_sha256": inputs["manifest_sha256"],
@@ -211,6 +219,8 @@ def e3_options(args, inputs, state):
               or state["stages"].get("e2-s1", {}).get("result_dir"))
     if source and baseline_ready(source, inputs):
         options.extend(("--e2-run", str(Path(source).resolve())))
+    elif args.mode == "ppm500":
+        raise ValueError("Final E3 requires a complete E2-S1 baseline ledger")
     return options
 
 
@@ -218,6 +228,8 @@ def stage_command(stage, script, args, inputs, state, output, saved_options=None
     common = ["--log-level", args.log_level]
     if stage == "e1":
         options = ["--technical"] if args.mode == "test" else []
+        if args.mode == "ppm500":
+            options.append("--no-export-images")
     elif stage == "e3":
         options = ["--mode", inputs["mode"], "--all", *(
             saved_options if saved_options is not None else e3_options(args, inputs, state)
@@ -247,6 +259,15 @@ def lock_directory(path):
 
 
 def publish(output, state):
+    if state.get("protocol"):
+        stages = {}
+        for name, entry in state["stages"].items():
+            path = Path(entry["result_dir"]) if entry.get("result_dir") else None
+            if path and entry["status"] in DONE:
+                stages[name] = {file: read_json(path / file) for file in ("config.json", "summary.json")}
+        write_json(output / "run_manifest.json", {**state["protocol"], "mode": state["mode"],
+                   "run_id": state["run_id"], "options": state["options"], "status": state["status"],
+                   "effective_stages": stages})
     write_json(output / "manifest.json", state)
     write_json(output / "summary.json", {
         "mode": state["mode"], "status": state["status"],
@@ -268,7 +289,7 @@ def artifact_identity(path):
     return {
         file.name: sha256(file)
         for file in sorted(path.iterdir())
-        if file.is_file() and file.suffix in (".csv", ".json")
+        if file.is_file() and file.suffix in (".csv", ".json") and file.name != "analysis.json"
     }
 
 
@@ -361,7 +382,7 @@ def run(args):
 
 
 def execute(args, output, state, log):
-    frozen = ("retain_c0_alpha", "warmup", "repetitions", "threads", "reuse_e2")
+    frozen = ("retain_c0_alpha", "warmup", "repetitions", "threads", "reuse_e2", "e2_run", "detector")
     if state:
         if state["mode"] != args.mode:
             raise ValueError("Resume mode differs from the saved run")
@@ -374,13 +395,31 @@ def execute(args, output, state, log):
                 value = str(value.resolve())
             if value is not None and value != old:
                 raise ValueError(f"Cannot change --{key.replace('_', '-')} on resume")
-            setattr(args, key, Path(old) if key == "reuse_e2" and old else old)
+            setattr(args, key, Path(old) if key in ("reuse_e2", "e2_run") and old else old)
     args.experiments = list(args.experiments or ORDER)
-    args.e2_scenarios = list(args.e2_scenarios or (("E2-S1", "E2-S2") if args.reuse_e2 else ("E2-S3",)))
+    args.e2_scenarios = list(args.e2_scenarios or (("E2-S1", "E2-S2") if args.reuse_e2 or args.mode == "ppm500" else ("E2-S3",)))
     args.experiments = [name for name in ORDER if name in args.experiments]
     args.e2_scenarios = [name for name in SCENARIOS if name in args.e2_scenarios]
     inputs = resolve_inputs(args.mode, args.experiments)
+    if state is None and args.mode == "test" and args.retain_c0_alpha is None and (
+        {"e2", "e3"}.issubset(args.experiments) and not args.reuse_e2 and not args.e2_run
+    ):
+        args.retain_c0_alpha = True
     runtime = environment(ROOT)
+    protocol = capture(ROOT, args.experiments, inputs, runtime, detector=args.detector,
+                       strict=args.mode == "ppm500")
+    if args.mode == "ppm500":
+        from validate_benchmark import require_freeze
+        require_freeze(ROOT, protocol)
+        protocol["trimap_status"] = "frozen"
+        if args.experiments != list(ORDER) or args.e2_scenarios != ["E2-S1", "E2-S2"]:
+            raise ValueError("Final integrated evaluation requires E1, E2-S1, E2-S2 and E3")
+        if args.detector not in (None, "yunet") or args.e2_run or args.reuse_e2:
+            raise ValueError("Final integrated evaluation requires YuNet and its own E2 baseline")
+        if any(getattr(args, key) is not None for key in ("warmup", "repetitions", "threads")):
+            raise ValueError("Final performance settings come from the frozen YAML")
+        if state is None:
+            args.retain_c0_alpha = True
     plan = stage_plan(args.experiments, args.e2_scenarios)
     if args.reuse_e2 is not None and not any(stage == "e2-s1" for stage, _ in plan):
         raise ValueError("--reuse-e2 requires E2-S1 in the execution plan")
@@ -388,14 +427,14 @@ def execute(args, output, state, log):
         state = {
             "schema_version": 1, "mode": args.mode, "run_id": output.name,
             "started_at": datetime.now(timezone.utc).isoformat(), "status": "pending",
-            "inputs": inputs, "environment": runtime,
+            "inputs": inputs, "environment": runtime, "protocol": protocol,
             "options": {key: str(value.resolve()) if isinstance(value, Path) else value
                         for key in ("experiments", "e2_scenarios", *frozen)
                         for value in [getattr(args, key)]},
             "stages": {stage: {"status": "pending"} for stage, _ in plan},
         }
         publish(output, state)
-    elif fingerprint((state["inputs"], state["environment"])) != fingerprint((inputs, runtime)):
+    elif fingerprint(state.get("protocol")) != fingerprint(protocol):
         raise ValueError("Cannot resume: selection, input metadata, effective configuration or environment changed")
 
     terminal = next((h for h in log.logger.handlers if isinstance(h, TerminalProgress)), None)

@@ -33,7 +33,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - [x] 2.8. Criar os seis YAMLs experimentais e registrar decisões em aberto com `null` e `TODO`.
 - [x] 2.9. Gerar listas técnicas de 20 imagens LFW e 20 pares PPM-100 com semente 42.
 - [x] 2.10. Fixar a seleção de 1.000 imagens LFW do E1 e registrar os IDs amostrados. **Manifesto local preparado com semente 42.**
-- [ ] 2.11. Resolver os parâmetros em aberto do protocolo e congelar a configuração antes da avaliação final. O detector do E3 será escolhido após E1.
+- [ ] 2.11. Resolver os parâmetros restantes antes da avaliação final. **YuNet, Boundary F1, sucesso normalizado do E1, Padding e protocolo de desempenho definidos.** Plano estatístico, métricas, estratificação e seleção visual implementados. Faltam a escolha do raio da trimap e a aprovação do protocolo.
 - [x] 2.12. Adequar o `.gitignore` ao layout por dataset.
 - [ ] 2.13. Confirmar quais metadados podem ser versionados.
 
@@ -65,7 +65,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - [ ] 3.10. Implementar a coleta de tempo de execução e memória.
 - [ ] 3.11. Criar scripts independentes para executar cada método e experimento.
 - [ ] 3.12. Testar cada implementação com o conjunto pequeno de validação.
-- [x] 3.13. Criar o orquestrador em lote para E1, E2 e E3. **Validação operacional pendente.**
+- [x] 3.13. Criar o orquestrador em lote para E1, E2 e E3. **Validado operacionalmente. Execução científica final pendente.**
 - [ ] 3.14. Atualizar o carregador para o esquema experimental v2 e adaptar os testes atuais do esquema v1.
 
 **Entrega:** métodos funcionais, testes básicos e scripts independentes e reproduzíveis.
@@ -73,7 +73,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 ## Etapa 4 — Execução e geração dos resultados
 
 - [ ] 4.1. Executar o E1 na LFW e registrar os diagnósticos de detecção.
-- [ ] 4.2. Consolidar as métricas pós-centralização do E1 e escolher o detector fixo do E3.
+- [ ] 4.2. Consolidar as métricas pós-centralização do E1. **YuNet fixado para o E3 por decisão metodológica anterior à execução final.**
 - [ ] 4.3. Validar tecnicamente E2 e E3 com PPM-100 e congelar os parâmetros da avaliação final.
 - [ ] 4.4. Executar E2 com os quatro métodos nas imagens originais do P3M-500-NP.
 - [ ] 4.5. Executar E3 nas mesmas imagens do P3M-500-NP, com comparação pareada de C0, C1 e C2.
@@ -137,3 +137,18 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - **Reprodutibilidade:** separar resultados brutos, scripts de geração, gráficos e interpretação.
 - **Avaliação de pré-processamento:** transformar as máscaras de referência junto com as imagens; controlar a região avaliada para não atribuir ao método um ganho artificial causado apenas pelo recorte.
 - **Seleção por objetivo:** identificar os melhores métodos por precisão, robustez e custo computacional, evitando declarar um vencedor absoluto sem especificar o critério.
+
+
+### Pendências metodológicas 5 a 13
+
+- [x] 5–8. Implementar estatística pareada, casos especiais das métricas,
+  estratificação e seleção objetiva para revisão visual.
+- [x] 9. Registrar fontes, licenças e verificações de reprodução.
+  Direitos por fotografia permanecem sujeitos a revisão.
+- [ ] 10. Executar manualmente a comparação de raios no PPM-100.
+  A rotina e os critérios de seleção estão implementados.
+- [ ] 11. Executar a rodada técnica integrada. Testes direcionados com dados sintéticos e mocks passaram.
+- [ ] 12. Aprovar o protocolo após seleção e validação. O manifesto e a
+  verificação de compatibilidade na retomada estão implementados.
+- [ ] 13. Executar e auditar a avaliação final. A orquestração e a
+  auditoria sem inferência estão preparadas.

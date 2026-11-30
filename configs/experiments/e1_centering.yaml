@@ -52,7 +52,7 @@ evaluation:
   measure_after_centering: true
   error_reference: transformed_approximate_face_center
   normalize_error_by: output_diagonal
-  normalized_success_threshold: null # TODO: Set the normalized threshold before evaluation.
+  normalized_success_threshold: 0.0212
   historical_success:
     max_error_px_inclusive: 15
     canvas_from: synthetic_canvas

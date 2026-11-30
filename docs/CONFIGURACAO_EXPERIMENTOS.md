@@ -99,21 +99,10 @@ e os demais parâmetros são pontos de partida para desenvolvimento. A
 qualidade do refinamento e sua sensibilidade à máscara inicial permanecem
 em avaliação.
 
-No PPM-100 de desenvolvimento, o Boundary F1 usa provisoriamente 2 pixels
-de tolerância euclidiana, configuráveis via `development_boundary_tolerance_px`.
-A correspondência usa o vizinho de contorno mais próximo em cada direção.
-A métrica usa o contorno interno obtido com vizinhança de oito pixels,
-incluindo o contorno no limite da imagem. Se só um contorno estiver vazio,
-o valor é zero. Se ambos estiverem vazios, fica indefinido. A tolerância
-final do protocolo continua em aberto.
+O Boundary F1 usa a política comum de 0,2% da diagonal original, com
+limites de 2 e 10 pixels. O comparativo clássico independente registra
+o pico cumulativo de RSS de cada worker nas fronteiras das etapas.
 
-Os tempos e picos de RSS são registrados separadamente para segmentação
-inicial, trimap e refinamento. Cada par usa um processo novo. O refinamento
-inclui a primeira inicialização do solver. O pico de RSS de cada configuração
-é o maior valor observado nas suas etapas e inclui a memória residente do
-processo. O Linux fornece as amostras nas fronteiras das etapas e a cada
-2 ms durante a execução, com possibilidade de perder picos breves. A leitura
-dos arquivos e a escrita dos artefatos ficam fora dos tempos reportados.
 
 #### MODNet na comparação de desenvolvimento do E2
 
@@ -130,7 +119,7 @@ a proporção. Arredonda os lados para baixo a múltiplos de 32, com mínimo
 de 32 para proporções extremas. A estratégia opcional `long_side` ajusta
 o lado longo à referência. A entrada e a restauração do alfa usam
 interpolação por área. O alfa contínuo é usado para SAD, MSE e MAE.
-IoU, Dice e Boundary F1 usam o mesmo limiar e a mesma tolerância provisória
+IoU, Dice e Boundary F1 usam o mesmo limiar e a mesma tolerância
 da comparação clássica no PPM-100.
 
 O tempo de carregamento é separado de pré-processamento, inferência e
@@ -148,7 +137,7 @@ restaura a resolução original por interpolação bilinear em ponto flutuante.
 O benchmark usa o mapa de probabilidade de primeiro plano como alfa
 operacional do recorte, com essa semântica indicada em `per_image.csv`.
 SAD, MSE e MAE medem a diferença numérica para a referência contínua.
-IoU, Dice e Boundary F1 seguem a binarização e a tolerância de desenvolvimento
+IoU, Dice e Boundary F1 seguem a binarização e a política de tolerância
 usadas para MODNet. A validação experimental permanece pendente.
 
 ### 3.4 E1 — Centralização facial
@@ -198,8 +187,7 @@ usadas para MODNet. A validação experimental permanece pendente.
 ID pode ser selecionado com `--configuration`. Sem esse argumento, são
 usadas todas as configurações habilitadas. O modo técnico usa o manifesto
 existente das 20 amostras PPM-100. O modo final seleciona o manifesto
-P3M-500-NP e exige fixar `evaluation.final_boundary_tolerance_px` após a
-validação técnica. O CLI exige `--limit`, `--image-id` ou `--all` para
+P3M-500-NP com a política definitiva de Boundary F1. O CLI exige `--limit`, `--image-id` ou `--all` para
 explicitar o conjunto a processar.
 
 O executor percorre as mesmas imagens em sequência para cada método de
@@ -218,7 +206,7 @@ geometria, tempos e falhas. As máscaras, trimaps e imagens permanecem em
 memória. O carregamento dos modelos e do refinador fica no resumo. O
 tempo por imagem exclui leitura dos arquivos e cálculo de métricas. A RAM
 é o pico acumulado do processo e pode refletir imagens e métodos anteriores.
-Em CUDA, é registrado o pico por imagem de memória alocada pelo PyTorch.
+Em CUDA, é registrado o pico por bloco da memória alocada pelo PyTorch.
 O E2-S2 registra as repetições em `timing_repeats.csv` e executa o
 aquecimento antes das medições. A preparação final continua pendente.
 
@@ -232,10 +220,9 @@ clássica nos dois braços de cada repetição. O carregamento é registrado
 em separado. Pré-processamento, inferência, pós-processamento, trimap e
 refinamento são registrados quando aplicáveis. O `total_ms` refinado soma
 base, trimap e refinamento. Decodificação, métricas, logs e escrita ficam
-fora dos tempos. Em modo técnico, aquecimento e threads assumem 1 se ainda
-estiverem em aberto. Em modo final, fixe-os no YAML ou passe valores já
-aprovados com `--warmup` e `--threads`. As repetições vêm de
-`performance.repetitions` ou de `--repetitions`.
+fora dos tempos. O S2 final usa dois aquecimentos por modelo e bloco,
+cinco repetições por imagem e uma thread de CPU. A mediana é principal;
+o resumo inclui média e desvio-padrão amostral.
 
 A execução E2-S2 com as seis configurações é feita em CPU. Uma execução
 CUDA separada pode selecionar MODNet e BiRefNet Portrait com
@@ -244,14 +231,15 @@ configura OpenCV e PyTorch. Para limitar outras bibliotecas, fixe antes
 de iniciar o processo as variáveis de threads de BLAS, OpenMP e Numba e
 mantenha-as constantes.
 
-Em E2-S2, o pico de RSS observado no Linux é amostrado a cada 2 ms e nas
-fronteiras dos estágios. Inclui toda a memória residente do processo,
-inclusive modelo e entrada. Picos breves podem escapar e a sondagem
-concorre com o algoritmo durante a amostragem. O máximo do processo
-também é registrado onde disponível, para diagnóstico. O pico CUDA
-representa memória alocada pelo PyTorch na repetição e inclui o modelo
-residente. Não representa reserva do alocador nem consumo de outros
-processos. Não subtraia picos para estimar consumo incremental de RAM.
+Os executores configuram uma thread em OpenCV e PyTorch e iniciam
+bibliotecas nativas com limites por variáveis de ambiente. O suporte
+efetivo de outras bibliotecas depende do backend. O pico de RSS é o
+high-water mark cumulativo do processo, incluindo pesos e entradas.
+Para comparar RAM isolada entre métodos, use um processo novo para cada
+método nas mesmas condições. O pico CUDA mede bytes alocados pelo
+PyTorch ao longo do bloco, incluindo pesos residentes. Os pontos após
+carregar e após processar o bloco ficam no resumo. As antigas colunas
+de memória por imagem são mantidas vazias para compatibilidade.
 
 O diário `progress.sqlite3` confirma atomicamente cada grupo por método,
 imagem e repetição. Para retomar, passe `--resume DIRETÓRIO` com as mesmas
@@ -264,29 +252,25 @@ checkpoint. O CSV é exportado do diário ao finalizar ou ao receber
 Ctrl+C. Se o processo for encerrado abruptamente, retome pelo diário.
 Execuções antigas sem diário permanecem como evidência técnica.
 
-**Propostas para aprovação antes da execução final**
+**Alternativas de trimap em desenvolvimento**
 
-- Boundary F1 de 2 pixels euclidianos na grade original, usando o
-  pareamento por vizinho mais próximo nas duas direções e o contorno
-  interno de oito vizinhos já usado no PPM-100. A tolerância mantém a
-  definição técnica de erro local sem variar com a resolução. Se a
-  comparabilidade entre resoluções exigir tolerância relativa, compare
-  a sensibilidade no PPM-100 antes de congelar a escolha.
-- Limiar binário de 0,5, SAD como soma bruta, MSE e MAE como médias na
-  imagem original inteira. IoU, Dice e Boundary F1 ficam indefinidos
-  quando os respectivos conjuntos estão ambos vazios. O alfa binário
-  clássico e a probabilidade do BiRefNet são identificados na saída.
-- Cinco repetições, dois aquecimentos por método e sessão e uma thread
-  de CPU como ponto de partida controlado. Confirme a estabilização
-  dos tempos no PPM-100, incluindo a primeira chamada do solver.
-  Registre ambiente, versões, dispositivo e política de threads usada.
-- Congele as regras de trimap, limiares clássicos, resoluções e
-  checkpoints após revisar o PPM-100. Fixe a estratégia de intervalos
-  de confiança e a inclusão de métricas complementares antes da análise.
-  Gradient Error e Connectivity Error continuam fora do executor atual.
+O raio adicional de desenvolvimento é 4 px. A rotina de seleção
+compara 4, 8 e 12 px no manifesto completo do PPM-100. Cada método gera
+uma máscara inicial por imagem e a reutiliza para os três raios.
 
-Os valores científicos pendentes permanecem em aberto nos YAMLs.
-A validação final usa apenas o manifesto existente do P3M-500-NP.
+```bash
+python scripts/select_trimap_radius.py
+```
+
+O diretório `results/trimap_selection/run-*/` contém o CSV individual,
+as falhas, o log e `selection.json`. Cada método usa a interseção das
+fotos com IoU válido nos três raios. O escore conjunto dá peso igual
+aos dois métodos. No empate, usar o Boundary F1 médio conjunto calculado
+nas fotos com os três valores de contorno definidos. Persistindo empate,
+ou se esse critério estiver indisponível, usar o menor raio. O empate
+numérico admite diferença absoluta de até `1e-12`, com tolerância
+relativa zero. Se faltar IoU comum para um método, a seleção é inviável.
+O raio escolhido é aplicado manualmente no YAML do E2.
 
 #### E2-S3 — Qualidade e desempenho na mesma rodada
 
@@ -313,7 +297,7 @@ python scripts/run_e2.py --scenario E2-S3 --limit 1
   - **C0:** original.
   - **C1:** centralização com preenchimento.
   - **C2:** centralização por recorte.
-- Fixar um único detector de centralização, **escolhido com base em E1**, sem escolher o vencedor usando P3M-500-NP. YuNet é o padrão provisório, com possibilidade de seleção explícita por CLI.
+- Usar **YuNet fixo no E3 final**, por decisão metodológica anterior à execução. A seleção explícita por CLI continua disponível em desenvolvimento.
 - Aplicar à referência as transformações geométricas correspondentes às imagens, preservando o controle de pixels originais versus artificiais.
 - Comparar as mesmas regiões originais correspondentes em C0/C1/C2 e registrar também métricas na saída inteira como análise secundária.
 - Comparar qualidade, tempo da segmentação, tempo do pipeline e memória.
@@ -321,12 +305,11 @@ python scripts/run_e2.py --scenario E2-S3 --limit 1
 
 #### Executor numérico do E3
 
-O executor compartilha o manifesto e os métodos do E2-S1. Cada bloco
-processa um segmentador de base por vez. O diário conserva a primeira
-detecção, as matrizes e os limites válidos por imagem. Os pixels
-transformados permanecem em memória e podem ser refeitos a partir da mesma
-caixa. `--block-size` limita a quantidade de imagens antes de trocar de
-modelo. `--resume` exige as mesmas opções e o mesmo manifesto.
+O executor compartilha o manifesto e os métodos do E2-S1. Um processo
+prepara RGBs temporários em uma janela de até dez fotos. O processo
+principal aplica todos os segmentadores sequencialmente na foto atual.
+O diário conserva a primeira detecção, as matrizes e os limites válidos
+por imagem. `--resume` exige as mesmas opções e o mesmo manifesto.
 
 C1 reaplica a matriz de Padding ao alfa contínuo com interpolação
 bilinear. A análise de saída inteira atribui alfa zero à área artificial.
@@ -354,8 +337,7 @@ checkpoints, definições de métricas e ambiente. Com `--e2-run`, uma
 incompatibilidade é registrada e a execução encerra. Sem alfa verificável do E2, C0 e seus deltas pareados ficam indisponíveis. O E3 executa a inferência somente em C1 e C2. Mesmo quando a predição é reutilizada, a métrica na
 região comum é recalculada. A execução padrão do E2 permanece numérica.
 
-No YAML do E3, use `selection_status: selected_by_e1` e registre a
-evidência do E1 quando disponível. Uma seleção por `--detector` é provisória.
+O YAML do E3 registra `selection_status: fixed` para YuNet. Um detector alternativo indicado por `--detector` é aceito somente em desenvolvimento.
 
 ## 4. Resultados e visualizações
 
@@ -365,7 +347,7 @@ A atualização descrita aqui é a especificação para a próxima revisão dos 
 
 ## 5. Parâmetros ainda indefinidos
 
-Não escolher arbitrariamente os seguintes valores: variante/checkpoint e hash de SCRFD, MODNet e BiRefNet; caminhos de modelos ausentes; inicialização de GrabCut; variante e regra de binarização do MBS; parâmetros da geração da trimap de refinamento; tolerância do Boundary F1; amostras exatas por cenário; método de intervalos de confiança; tamanho de lote/resolução interna específica de cada modelo; detector do E3.
+Não escolher arbitrariamente os seguintes valores: variante/checkpoint e hash de SCRFD, MODNet e BiRefNet; caminhos de modelos ausentes; inicialização de GrabCut; variante e regra de binarização do MBS; parâmetros da geração da trimap de refinamento; amostras exatas por cenário; método de intervalos de confiança; tamanho de lote/resolução interna específica de cada modelo.
 
 Para valores que impeçam executar determinada tarefa, usar `null` (ou equivalente) **com comentário `TODO` explicativo** e prever validação clara no carregador. Não usar números fictícios ou valores silenciosos de fallback. É permitido criar campos e convenções, desde que documentados.
 
@@ -402,9 +384,9 @@ seleções PPM-100 permanecem de desenvolvimento.
 O E1 mede a distância da referência aproximada após Padding e Cropping.
 A detecção é compartilhada entre as duas estratégias e entre linhas
 com o mesmo `input_id`. O critério histórico de 15 px é restrito a saídas
-de 500 × 500. A taxa normalizada só é calculada após definir seu limiar.
-A seleção do detector e os desempates ainda exigem uma decisão com base
-nos resultados de centralização do E1. O E3 usa YuNet por padrão. Um detector especificado no CLI fica provisório.
+de 500 × 500. A taxa normalizada usa 0,0212 sobre todas as amostras planejadas.
+YuNet foi definido para o E3 final antes da execução, sem inferir um
+resultado comparativo do E1.
 
 O manifesto geral congela os insumos, as opções e a assinatura de ambiente.
 A retomada reutiliza etapas completas verificando os hashes de seus
@@ -416,10 +398,11 @@ checkpoints. Versões antigas dos resultados podem carecer dessas
 informações. Somente as predições retidas com proveniência verificável
 podem ser reaproveitadas em C0 na região comum.
 
-Antes de rodar `ppm500`, aprove a tolerância final do Boundary F1 e os
-parâmetros de aquecimento e threads. Registre o detector com a evidência
-do E1 e fixe critérios de análise, incluindo intervalos de confiança.
-O orquestrador não decide esses parâmetros.
+Em `ppm500`, o orquestrador seleciona S1 e S2 por padrão. S3 permanece
+um atalho de uma medição por imagem para desenvolvimento. Os parâmetros
+finais de desempenho estão fixados; a escolha do raio da trimap, a validação técnica e a revisão do protocolo
+continuam pendentes.
+
 
 ### Comparações visuais
 
@@ -444,4 +427,184 @@ O script reutiliza PNGs do E1 e alfas retidos do E2 quando disponíveis.
 Quando faltarem, recria apenas as predições selecionadas e identifica a
 recriação na prancha. O título mantém a métrica original registrada.
 A geração visual do E3 trabalha somente em C1/C2. Por padrão a saída
-vai para um novo diretório `comparisons-*/` dentro da execução.
+vai para um novo diretório `comparisons-*/` dentro da execução. Sem
+`--run-dir`, usa o `run_all` mais recente entre os três modos.
+
+
+### Análise numérica e seleção de exemplos
+
+```bash
+python scripts/analyze_experiment.py e1 CAMINHO_E1 --group-by scenario_id rotation_deg
+python scripts/analyze_experiment.py e2 CAMINHO_E2 --group-by refined --metric boundary_f1
+python scripts/analyze_experiment.py e2 CAMINHO_E2_S2 --performance
+python scripts/analyze_experiment.py e3 CAMINHO_E3
+python scripts/generate_comparisons.py --run-dir CAMINHO_E3 --experiment e3 --selection CAMINHO_E3/analysis.json
+```
+
+Os agrupamentos base são detector e estratégia no E1, configuração no E2
+e condição e configuração no E3. O E1 permite acrescentar `scenario_id`,
+`offset_x`, `offset_y`, `rotation_deg` ou `scale`. O E2 aceita `method`
+e `refined`. O E3 aceita `method` e `source_pixels_retained_ratio`.
+A razão de área é usada conforme o valor registrado, sem intervalos
+arbitrários. Para diferenças por área, a razão é a da condição
+transformada e o C0 é o da mesma foto. `analysis.json` contém resumos, diferenças, exclusões,
+falhas e exemplos com hash do CSV. Os exemplos incluem extremos,
+proximidade à mediana e maiores deltas de ambos os sinais quando
+existirem. O desempate usa `image_id` e, no E1, `sample_id`. O E3
+seleciona diferenças C1−C0 e C2−C0 do IoU na região comum. As pranchas
+geradas a partir da seleção ficam locais para revisão de integridade,
+legibilidade e [direitos de reprodução](LICENSES_AND_ATTRIBUTIONS.md).
+
+### Congelamento e execução final
+
+1. Execute a seleção da trimap no PPM-100 e aplique o raio escolhido em
+   `classical_refinement.trimap.unknown_band_radius_px` no YAML do E2.
+2. Revise as configurações, execute os testes e confira os relatórios
+   existentes de `validate_datasets.py`. Execute a validação técnica
+   integrada na revisão e no ambiente que serão usados na avaliação final.
+3. Confira a presença dos três experimentos, as seis configurações de
+   segmentação, cobertura individual, os motivos de falha, os hashes
+   dos checkpoints, o raio efetivo e o reaproveitamento de C0. O resumo
+   técnico deve ter ao menos um par válido por método/configuração e
+   condição comparada no E3.
+4. Registre a aprovação e lance a avaliação final.
+
+```bash
+python -m pytest tests/test_protocol_pending.py tests/test_methodology.py tests/test_run_all.py tests/test_e2_integration.py tests/test_e3.py tests/test_generate_comparisons.py
+python scripts/run_all.py --mode test
+python scripts/validate_benchmark.py check CAMINHO_TEST
+python scripts/validate_benchmark.py freeze CAMINHO_SWEEP/selection.json CAMINHO_TEST --tests-approved
+python scripts/run_all.py --mode ppm500
+python scripts/validate_benchmark.py check CAMINHO_PPM500
+```
+
+O congelamento registra a evidência em
+`results/benchmark/protocol_freeze.json`. Cada execução integrada
+escreve `run_manifest.json` com YAMLs efetivos, commit e hash do código,
+ambiente, semente, datasets, conteúdo dos insumos, parâmetros,
+checkpoints e metadados por etapa. Cada executor também registra um
+manifesto com seu YAML e suas assinaturas efetivas. Campos indisponíveis ficam como
+`null`. A retomada compara essas identidades e os hashes dos resultados
+concluídos. Uma mudança relevante exige nova aprovação e outra execução.
+
+No modo final, o E1 integrado opera sem exportar imagens. O E2-S1
+retém alfa numérico para reaproveitamento em C0. O E2-S2 faz a medição
+isolada em CPU conforme o YAML e o E3 usa YuNet. A auditoria confere
+integridade dos arquivos, cobertura, identidades, valores indefinidos,
+falhas e a origem de C0, sem refazer inferências. O campo
+`scientifically_complete` distingue uma rodada final com cobertura
+integral de uma rodada auditável com falhas ou comparações indisponíveis.
+
+### Diagnóstico de desempenho do E3
+
+**Evidência histórica.** Nos CSVs locais `run-gsbnf6xb` e
+`run-pxuv35lb`, o tempo registrado do Padding foi de aproximadamente
+79 s na mediana do primeiro caso e 90 s na imagem do segundo. Nessa
+segunda imagem, a coluna de inferência registrou cerca de 0,55 s para
+MODNet e 29,55 s para BiRefNet Portrait. O tempo de alinhamento da tabela
+era o da primeira renderização. O código reexecutava a renderização nos
+outros grupos de segmentação. Esses números mostram o custo observado e
+a existência de trabalho repetido. A contribuição de cada biblioteca
+para a saturação histórica de CPU e a atribuição do swap permanecem
+indeterminadas.
+
+Um processo dedicado prepara detecção, Padding e Cropping uma vez
+por foto. C1 e C2 são gravados temporariamente em RGB sem perdas em
+`prepared_rgb`. Depois do primeiro preenchimento de até dez fotos, o
+processo principal roda todas as configurações da primeira foto e
+continua consumindo enquanto houver fotos prontas. Se a fila esvaziar,
+ele espera apenas a próxima foto. MODNet e BiRefNet ficam carregados e
+executam sequencialmente.
+
+Ao concluir uma foto, o processo principal grava os resultados no
+SQLite, remove seus temporários e envia uma solicitação ao processo
+de preparação. Quando não há solicitação, a preparação bloqueia no
+canal de comunicação sem espera ocupada. `--queue-size` aceita 1 a 10
+fotos e usa 10 por padrão. O limite inclui a foto em processamento.
+Os RGBs têm SHA-256 e os temporários ainda necessários permanecem
+disponíveis para retomada. O original e a referência são
+compartilhados pelas configurações da foto atual. C0 continua vindo
+do E2. O E3 usa mais memória para manter os dois modelos residentes
+e pode preparar outra foto enquanto um deles executa.
+
+Os limites nativos são definidos antes de importar as bibliotecas no
+executor. OpenCV, PyTorch e Numba também recebem limites pelas APIs.
+O PyTorch usa uma thread inter-op quando o runtime aceita a mudança.
+No SCRFD opcional, ONNX Runtime usa sessão sequencial com uma thread
+intra-op e uma inter-op. Um baseline técnico E2-S3 com configuração
+explícita de threads continua determinando a configuração intra-op
+compatível no E3. Em um processo de inspeção sem modelos nem inferência,
+OpenCV, PyTorch intra-op/inter-op e Numba reportaram uma thread, com
+OpenBLAS e OpenMP carregados. O processo reportou uma thread e zero swap
+próprio, apesar do alto uso de swap do sistema. Esse teste verifica os
+limites iniciais. A contagem durante inferências reais requer profiling.
+Em Linux, as amostras de `/proc` distinguem threads do PID, RSS atual
+e swap próprio dos valores de swap do sistema. Threads existentes podem
+estar ociosas.
+
+O Cropping usa uma fatia de pixels sem redimensionar. As dimensões
+cabem na fonte, a caixa facial precisa caber no recorte e a razão da
+fonte é preservada exatamente. Em seis fotos com erro de razão no CSV
+histórico de transformações, largura e altura eram coprimas. Nessa
+situação, o menor retângulo inteiro da mesma razão já é a própria foto.
+Se a posição da face exigir um recorte menor, o alinhador registra a
+inviabilidade. Uma caixa fora da foto e uma caixa que não cabe no
+recorte centrado têm diagnósticos próprios. A política e essas falhas
+foram preservadas.
+
+O MODNet usa a regra oficial com referência de 512 e dimensões múltiplas
+de 32. Ele pode ampliar uma entrada pequena quando o lado maior é menor
+que a referência. O BiRefNet Portrait redimensiona cada entrada para
+1024 × 1024 com a configuração atual, inclusive após Cropping. As
+dimensões externas e internas no CSV permitem distinguir área recortada
+de carga real da rede. Alterar resolução, resize, desfoque ou tolerar
+razão aproximada no recorte exige avaliação metodológica separada.
+
+Na execução histórica `run-20261130T165932Z-fdbehceo`, o E2-S3 tinha
+`retain_c0_alpha: false`, e o E3 registrou `e2_baseline_unavailable`.
+Para rodadas pareadas, passe `--require-c0 --e2-run CAMINHO_E2`.
+O E3 verifica seleção, configurações e presença dos alfas antes do
+processamento e mantém as verificações de hash e conteúdo no consumo.
+Falhas registradas no E2 são sinalizadas antes da execução. C0 nunca
+é inferido no E3.
+
+#### Comparação reduzida
+
+Rode os dois comandos na mesma máquina, com a mesma revisão, ambiente,
+dispositivo, configurações e seleção. Use novos diretórios por rodada.
+A primeira execução mede o caminho anterior, que renderiza para
+cada modelo. A segunda usa a preparação compartilhada padrão. Inverta a ordem
+nas repetições para reduzir efeitos de aquecimento e do cache do sistema.
+
+```bash
+python scripts/run_e3.py --mode technical_validation --limit 1 --profile \
+  --configuration grabcut --configuration mbs --padding-cache-mib 0 \
+  --run-dir /tmp/e3-por-modelo
+
+python scripts/run_e3.py --mode technical_validation --limit 1 --profile \
+  --configuration grabcut --configuration mbs \
+  --run-dir /tmp/e3-preparado
+```
+
+Os comandos acima isolam C1/C2. Para medir C0, use o mesmo baseline
+compatível em ambos. O `profile.csv` registra leitura, detecção, render
+inicial e replay, transformação de referência, métricas completas e
+comuns, verificação de C0, tempo real por condição, escrita no diário e
+amostras de RSS, swap e threads. Cruze com `per_image_condition.csv`
+por imagem e método para verificar dimensões, pixels, tempos do
+segmentador por condição/configuração e resultados numéricos.
+`profile_summary.json` registra a exportação e os runtimes observados.
+Uma coluna de etapa ausente indica que ela não foi executada naquela
+amostra. Os tempos de inferência dos adaptadores mantêm suas
+sincronizações CUDA e excluem avaliação e escrita. O tempo científico
+`alignment_ms` representa o custo da primeira renderização por foto.
+Use as colunas do profiling para medir o trabalho efetivamente repetido.
+
+A comparação mede o efeito da preparação compartilhada.
+O `preparation_profile.csv` registra o custo dessa fase por foto. Para comparar a
+mudança completa, execute também a revisão anterior com os mesmos
+insumos e parâmetros, comparando tempo total, RSS, threads e métricas.
+As novas medições não são diretamente equivalentes aos registros
+históricos feitos em outra sessão. Para retomar uma rodada com profiling,
+repita as opções de profiling e tamanho da fila. O diário rejeita combinações
+incompatíveis de versões e opções.

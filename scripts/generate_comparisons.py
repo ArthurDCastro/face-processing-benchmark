@@ -14,7 +14,7 @@ from tempfile import mkdtemp
 
 import cv2
 import numpy as np
-from _e2_results import fingerprint, sha256
+from _e2_results import fingerprint, sha256, write_json
 from create_test_samples import raw_file, read_samples
 from run_e1 import DEFAULT_CONFIG as E1_CONFIG
 from run_e2 import DEFAULT_CONFIG as E2_CONFIG
@@ -179,8 +179,7 @@ class Comparisons:
             self.check_manifest(path)
             self.sources = {key: (source, matte) for key, source, matte in read_samples(path)}
             if self.experiment == "e3":
-                self.rows = [row for row in read_csv(self.path / "per_image_condition.csv")
-                             if row["condition"] in ("C1", "C2")]
+                self.rows = read_csv(self.path / "per_image_condition.csv")
                 self.transforms = {(row["image_id"], row["condition"]): row
                                    for row in read_csv(self.path / "transformations.csv")}
             else:
@@ -207,6 +206,12 @@ class Comparisons:
             if name != self.active:
                 self.engine = None
                 config, build = detector_definition(name, self.methods_path)
+                summary = json.loads((self.path / "summary.json").read_text())
+                signature = summary.get("detector_signatures", {}).get(name) or {}
+                config = restore_config(config, signature.get("parameters"))
+                checkpoint = getattr(config, "model_path", getattr(config, "cascade_path", None))
+                if checkpoint and signature.get("checkpoint_sha256") and sha256(checkpoint) != signature["checkpoint_sha256"]:
+                    raise ValueError(f"Checkpoint differs from the recorded {name} run")
                 self.engine = build(config)
                 self.active = name
             box = self.engine.detect(transformed).largest_face
@@ -220,7 +225,7 @@ class Comparisons:
         return [("Source LFW", original), ("Synthetic input", transformed), (label, aligned)]
 
     def aligned_input(self, row, image, reference):
-        if self.experiment == "e2":
+        if self.experiment == "e2" or row.get("condition") == "C0":
             return image, reference
         condition = row["condition"]
         geometry = self.transforms[row["image_id"], condition]
@@ -302,7 +307,14 @@ class Comparisons:
             name = row["method"]
             refined = row["configuration_id"].endswith("_closed_form_matting")
             if row.get("alpha_path"):
-                path = artifact(self.path, row["alpha_path"])
+                alpha_root = self.path
+                if self.experiment == "e3" and row["condition"] == "C0":
+                    baseline = self.config["baseline"]
+                    alpha_root = Path(baseline["path"])
+                    if (str(alpha_root) != row["c0_source"]
+                            or sha256(alpha_root / "config.json") != baseline["config_sha256"]):
+                        raise ValueError("E3 C0 baseline differs from the recorded run")
+                path = artifact(alpha_root, row["alpha_path"])
                 if row.get("alpha_sha256") and sha256(path) != row["alpha_sha256"]:
                     raise ValueError(f"Retained alpha checksum changed: {path.name}")
                 alpha = np.load(path, allow_pickle=False)
@@ -365,13 +377,45 @@ def run(args):
     return args.output or root
 
 
+
+def analyzed_selection(comparison, rows, selection):
+    source = comparison.path / selection["source_file"]
+    if (selection["experiment"] != comparison.experiment
+            or sha256(source) != selection["source_sha256"]):
+        raise ValueError("Analysis does not belong to this experiment result file")
+    fields = selection["group_fields"]
+    for entry in selection["examples"]:
+        groups = [entry["group"]] if "group" in entry else [entry["left"], entry["right"]]
+        for group_key in groups:
+            matches = [row for row in rows if row["image_id"] == entry["image_id"]
+                       and row.get("sample_id") == entry.get("sample_id")
+                       and row["status"] in SUCCESS and all(
+                           (row["configuration_id"].endswith("_closed_form_matting")
+                            if field == "refined" else row[field]) == value
+                           for field, value in zip(fields, group_key, strict=True)
+                       )]
+            if len(matches) != 1:
+                raise ValueError(f"Selected example has {len(matches)} matching rows: {entry}")
+            row = dict(matches[0], selection_metric=entry["metric"], selection_value=entry["value"],
+                       selection_id=fingerprint(entry), selection_side=groups.index(group_key)
+                       if len(groups) > 1 else None)
+            if len(groups) > 1:
+                row["selection_metric"] = f"delta {entry['metric']}"
+            yield entry["category"], row
+
 def generate(args, path, experiment, output):
     comparison = Comparisons(path, experiment)
     metric = args.metric or DEFAULT_METRIC[comparison.experiment]
     rows = [row for row in comparison.rows
             if (not args.method or args.method in (model(row), row.get("method")))
             and (not args.condition or args.condition == group(row)[1])]
-    if args.path is not None:
+    analysis = None
+    if comparison.experiment == "e3" and not getattr(args, "selection", None) and args.condition != "C0":
+        rows = [row for row in rows if row["condition"] != "C0"]
+    if getattr(args, "selection", None):
+        analysis = json.loads(args.selection.read_text(encoding="utf-8"))
+        selected = list(analyzed_selection(comparison, rows, analysis))
+    elif args.path is not None:
         image_id = selected_id(comparison.sources, comparison.dataset_root, args.path)
         selected = [("selected", row) for row in rows
                     if row["image_id"] == image_id and row["status"] in SUCCESS]
@@ -385,10 +429,17 @@ def generate(args, path, experiment, output):
         raise NoSelection(f"No successful rows for this selection (metric: {metric})")
     output = output or Path(mkdtemp(prefix="comparisons-", dir=path))
     output.mkdir(parents=True, exist_ok=True)
+    if analysis is not None:
+        write_json(output / "selection.json", analysis)
     jobs = 0
     for category, row, panels in comparison.generate(selected):
-        key = fingerprint((category, row["image_id"], row.get("sample_id"), group(row)))[:18]
-        title = f"{category} | {row['image_id']} | {' / '.join(group(row))} | recorded {metric}={row.get(metric) or 'n/a'}"
+        key = fingerprint((category, row["image_id"], row.get("sample_id"), group(row), row.get("selection_id")))[:18]
+        metric_label = row.get("selection_metric", metric)
+        value = row.get("selection_value", row.get(metric) or "n/a")
+        comparison_side = (" | left" if row.get("selection_side") == 0 else
+                           " | right" if row.get("selection_side") == 1 else "")
+        title = (f"{category} | {row['image_id']} | {' / '.join(group(row))} | "
+                 f"{metric_label}={value}{comparison_side}")
         directory = output / category
         if args.all_methods:
             method, condition = group(row)
@@ -413,6 +464,7 @@ def parse_args():
     parser.add_argument("--experiment", choices=tuple(DEFAULT_METRIC))
     select = parser.add_mutually_exclusive_group()
     select.add_argument("-n", "--n", type=int, help="Best and worst rows per model and condition.")
+    select.add_argument("--selection", type=Path, help="Render the examples recorded in an analysis JSON.")
     select.add_argument("--path", help="Original image path, basename or manifest image ID.")
     methods = parser.add_mutually_exclusive_group()
     methods.add_argument("--method", help="Detector, segmenter or configuration ID.")
@@ -423,7 +475,9 @@ def parse_args():
     parser.add_argument("--direction", choices=("higher", "lower"), help="Override metric ordering.")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    if args.n is None and args.path is None:
+    if args.selection and (not args.experiment or args.method or args.condition or args.metric):
+        parser.error("--selection requires --experiment and uses the analysis groups and metric")
+    if args.n is None and args.path is None and args.selection is None:
         if not args.all_methods:
             parser.error("Specify --n, --path or --all-methods.")
         args.n = 1

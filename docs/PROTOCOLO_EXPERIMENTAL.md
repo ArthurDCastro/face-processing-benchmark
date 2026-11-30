@@ -52,6 +52,7 @@ matriz e ao mesmo arquivo original.
 | Tela sintética | 500 × 500 px |
 | Posição-alvo | Centro geométrico (50%, 50%) |
 | Semente | 42 |
+| Sucesso principal | Erro normalizado ≤ 0,0212 da diagonal da saída; falhas contam como insucesso |
 | Limiar histórico de sucesso | Erro de centralização ≤ 15 px, **válido para a tela de 500 × 500** |
 | Comparação entre resoluções | Usar também erro de centralização normalizado |
 | Faces múltiplas | Selecionar a maior face detectada; registrar ocorrências e eventuais falhas |
@@ -168,7 +169,7 @@ Acrescentar `configuration_id`, o identificador da máscara inicial compartilhad
 
 Determinar se **centralizar e/ou recortar** uma imagem altera a qualidade e o custo da remoção de fundo. Utilizar **as mesmas 500 imagens P3M-500-NP** e as seis configurações de E2, incluindo GrabCut e MBS com e sem refinamento. A configuração é mantida fixa ao comparar C0, C1 e C2.
 
-O detector usado para preparar as entradas será **um único método fixo**, escolhido com base no resultado do E1 **sem consultar o desempenho final de segmentação do P3M-500-NP**. Registrar a versão, os parâmetros e os casos em que falhar. Essa escolha evita acrescentar quatro detectores como nova variável fatorial.
+O E3 final usa **YuNet como detector fixo** por decisão do projeto tomada antes da avaliação final. A decisão não pressupõe uma classificação experimental dos detectores no E1. Registrar versão, parâmetros e falhas. Essa escolha evita acrescentar quatro detectores como nova variável fatorial.
 
 ### 4.2 Condições
 
@@ -231,7 +232,7 @@ A diferença pareada é calculada sobre **a mesma imagem e o mesmo método**. Pa
 - **Semente:** 42 como valor inicial; salvar sempre a lista de arquivos selecionados e os parâmetros sorteados.
 - **Ambiente:** registrar sistema operacional, CPU, GPU, RAM, versões Python/OpenCV/PyTorch e versões dos modelos.
 - **Hardware:** não comparar tempos obtidos em máquinas diferentes sem identificar essa diferença.
-- **Aquecimento:** fazer execuções de aquecimento antes das cinco repetições previstas para tempo; sincronizar GPU antes/depois da medição quando necessário.
+- **Desempenho E2-S2:** uma thread de CPU, dois aquecimentos por modelo/bloco e cinco repetições por imagem. Sincronizar CUDA quando usada em bloco separado. A mediana é o indicador principal; registrar média, desvio-padrão amostral e tempos individuais.
 - **Tempo:** salvar medições individuais, mediana e variabilidade; não confundir carga inicial de modelo com inferência por imagem.
 - **Memória:** registrar pico de RAM e VRAM quando aplicável, especificando ferramenta e escopo de medição.
 - **Falhas:** salvar status e motivo por amostra; incluir denominadores nas taxas e tabelas.
@@ -286,12 +287,22 @@ results/
 ## 8. Pendências antes de congelar o protocolo
 
 - [ ] Confirmar a política de redimensionamento interno e restauração das saídas por método.
-- [ ] Fixar os parâmetros do GrabCut e MBS e as regras determinísticas de geração da trimap de refinamento.
+- [ ] Selecionar um raio adicional compartilhado de 4, 8 ou 12 px com o PPM-100.
 - [ ] Fixar o procedimento de referência de centro facial aproximado para LFW.
-- [ ] Definir tolerância do Boundary F1 e convenções de SAD/MSE (incluindo normalização e domínio válido).
+- [x] Fixar tolerância do Boundary F1 em 0,2% da diagonal original, limitada a 2–10 px.
+- [x] Definir as seis métricas de segmentação, casos degenerados e plano estatístico pareado.
 - [ ] Definir o preenchimento de C1, a regra exata do recorte C2 e o tratamento dos casos inviáveis.
 - [ ] Definir como a região comum será mapeada e avaliada nos três cenários de E3.
 - [ ] Confirmar ambiente de execução, checkpoints e hashes de configuração.
 - [ ] Realizar testes preliminares sem usar as métricas finais do P3M-500-NP para ajustar métodos.
 
 Após resolver essas pendências, versionar uma configuração de referência e utilizá-la sem alterações na execução final.
+
+
+A sequência manual de seleção, validação técnica, congelamento, execução
+final e auditoria está em [Configuração dos experimentos](CONFIGURACAO_EXPERIMENTOS.md#congelamento-e-execução-final).
+O orquestrador registra o protocolo e a configuração efetiva em
+`run_manifest.json`. A avaliação final integrada segue E1, E2-S1, E2-S2
+e E3. O C0 do E3 usa o E2-S1 da mesma execução. A retenção de alfa em
+formato numérico é necessária para medir a região comum sem outra inferência
+de C0. O conjunto final fica reservado à avaliação.

@@ -83,6 +83,9 @@ def simulated(cli, monkeypatch):
     }
     monkeypatch.setattr(cli, "resolve_inputs", lambda *_: specs)
     monkeypatch.setattr(cli, "environment", lambda _: {"machine": "test"})
+    monkeypatch.setattr(cli, "capture", lambda _root, experiments, inputs, runtime, **_: {
+        "experiments": list(experiments), "inputs": inputs, "environment": runtime,
+    })
     def inspect(_stage, path, _spec):
         if not (path / "summary.json").is_file():
             raise ValueError("partial")
@@ -135,6 +138,7 @@ def test_partial_selection_and_external_reuse(cli, simulated, tmp_path, monkeypa
     external = tmp_path / "external"
     external.mkdir()
     (external / "summary.json").write_text("{}")
+    (external / "config.json").write_text("{}")
     verified = Mock()
     monkeypatch.setattr(cli, "check_external_e2", verified)
     assert cli.run(options(tmp_path, experiments=["e2"], e2_scenarios=["E2-S1"], reuse_e2=external)) == 0

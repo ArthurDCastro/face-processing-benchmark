@@ -3,6 +3,7 @@
 import argparse
 import csv
 import importlib
+import runpy
 import json
 import weakref
 from dataclasses import dataclass
@@ -171,7 +172,8 @@ def test_numeric_cli_integrates_six_configurations_and_loads_sequentially(
         assert refined["failure_stage"] == "trimap"
     assert rows["modnet"]["mse"] == rows["birefnet_portrait"]["mse"] == "0.0"
     assert {path.name for path in output.iterdir()} == {
-        "config.json", "summary.json", "per_image.csv", "paired_deltas.csv", "execution.log", "progress.sqlite3",
+        "config.json", "summary.json", "run_manifest.json", "per_image.csv", "paired_deltas.csv",
+        "execution.log", "progress.sqlite3",
     }
 
     terminal = capsys.readouterr().err
@@ -188,4 +190,4 @@ def test_existing_validation_entrypoints_still_import(cli):
     for name in (
         "test_grabcut", "test_mbs", "compare_classical_matting", "test_modnet", "test_birefnet",
     ):
-        assert callable(importlib.import_module(name).main)
+        assert callable(runpy.run_path(str(ROOT / "scripts" / f"{name}.py"))["main"])

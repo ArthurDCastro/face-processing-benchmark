@@ -136,7 +136,7 @@ As diferenças de qualidade e custo acima são **hipóteses**, não conclusões.
 
 Além dos oito métodos, serão comparadas **duas estratégias geométricas**, que não entram na contagem dos algoritmos de detecção/segmentação:
 
-1. **Centralização com deslocamento e preenchimento (*padding*):** reposiciona a imagem para alinhar a face a uma posição-alvo e preenche áreas descobertas. Preserva os pixels originais, mas introduz regiões artificiais.
+1. **Centralização com deslocamento e preenchimento (*padding*):** reposiciona a imagem para alinhar a face a uma posição-alvo e preenche áreas descobertas. Mantém a largura e a altura originais; o deslocamento pode retirar pixels das bordas e expor regiões artificiais.
 2. **Centralização por recorte (*cropping*):** seleciona uma região da imagem centrada ou enquadrada em torno da face. Evita adicionar pixels artificiais, mas remove conteúdo original.
 
 **Controle:** imagem original, sem transformação. As mesmas operações geométricas devem ser aplicadas às máscaras de referência para produzir comparações válidas.
@@ -253,3 +253,8 @@ Regras:
 ---
 
 *Documento de seleção metodológica. Resultados quantitativos serão acrescentados em documentos próprios após a execução dos experimentos.*
+
+A avaliação de Closed-Form Matting no PPM-100 compara raios adicionais de
+4, 8 e 12 px sob a mesma estratégia de trimap em GrabCut e MBS. Uma faixa
+maior pode melhorar pequenas imprecisões de contorno. A recuperação de
+regiões inteiras segmentadas incorretamente segue incerta.

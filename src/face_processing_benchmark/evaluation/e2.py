@@ -5,9 +5,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from time import perf_counter_ns
 
-from pathlib import Path
-from threading import Event, Thread
-
 import cv2
 import numpy as np
 from numpy.typing import NDArray
@@ -57,7 +54,6 @@ def evaluate_image(
     refiner_error: str | None = None,
     threshold: float,
     boundary_tolerance_px: float | None,
-    profile_rss: bool = False,
     before_refinement: Callable[[Configuration], None] | None = None,
     score=None,
     on_prediction=None,
@@ -65,25 +61,18 @@ def evaluate_image(
     """Evaluate one method group. Predictions never receive the reference."""
     shape = image.shape[:2]
     stages: dict[str, float] = {}
-    rss_peaks = {}
 
     @contextmanager
     def measure(stage: str):
-        with sample_rss(profile_rss) as samples:
-            started = perf_counter_ns()
-            try:
-                yield
-            finally:
-                stages[stage] = (perf_counter_ns() - started) / 1e6
-        if samples:
-            rss_peaks[stage] = max(samples)
+        started = perf_counter_ns()
+        try:
+            yield
+        finally:
+            stages[stage] = (perf_counter_ns() - started) / 1e6
 
     base = {}
     initial = None
     try:
-        device = getattr(segmenter, "device", None)
-        if getattr(device, "type", None) == "cuda":
-            segmenter.torch.cuda.reset_peak_memory_stats(device)
         with measure("base_ms"):
             initial = segmenter.segment(image)
         update_result(base, initial)
@@ -95,12 +84,10 @@ def evaluate_image(
     except PROCESSING_ERRORS as exc:
         base.update(status="error", failure_stage="segmentation", error_reason=str(exc))
     base.update(base_ms=stages.get("base_ms"), total_ms=stages.get("base_ms"))
-    base.update(processing_memory(segmenter))
-    if rss_peaks:
-        base["sampled_peak_rss_mib"] = max(rss_peaks.values())
-
     predictions = []
     for config in configurations:
+        for stage_name in ("trimap", "refinement"):
+            stages.pop(stage_name, None)
         record = {**base, "configuration_id": config.identifier, "output_semantics": config.semantics}
         mask = None
         trimap = None
@@ -143,9 +130,6 @@ def evaluate_image(
                 trimap_ms=stages.get("trimap"), refinement_ms=stages.get("refinement"),
                 total_ms=sum(stages.values()) if stages else None,
             )
-            record.update(processing_memory(segmenter))
-            if rss_peaks:
-                record["sampled_peak_rss_mib"] = max(rss_peaks.values())
         if trimap is not None and reference is not None:
             foreground = np.count_nonzero(trimap == 1)
             background = np.count_nonzero(trimap == 0)
@@ -198,8 +182,8 @@ def score_predictions(predictions, reference, shape, threshold, boundary_toleran
         yield record
 
 
-def processing_memory(segmenter: PersonSegmenter) -> dict:
-    """Measure process high-water RSS and the current image's CUDA allocation peak."""
+def processing_memory(segmenter: PersonSegmenter | None, *, after_loading: bool = False) -> dict:
+    """Measure process high-water RSS and the current CUDA allocation high-water mark."""
     import sys
 
     stats = {}
@@ -210,39 +194,9 @@ def processing_memory(segmenter: PersonSegmenter) -> dict:
         stats["process_peak_rss_mib"] = rss / (1024**2 if sys.platform == "darwin" else 1024)
     device = getattr(segmenter, "device", None)
     if getattr(device, "type", None) == "cuda":
-        stats["peak_vram_mib"] = segmenter.torch.cuda.max_memory_allocated(device) / 1024**2
+        cuda = segmenter.torch.cuda
+        if after_loading:
+            stats["vram_allocated_mib"] = cuda.memory_allocated(device) / 1024**2
+        else:
+            stats["peak_vram_mib"] = cuda.max_memory_allocated(device) / 1024**2
     return stats
-
-
-@contextmanager
-def sample_rss(enabled: bool):
-    """Sample Linux RSS outside the timing setup/teardown, at 2 ms intervals."""
-    import os
-
-    samples = []
-    statm = Path("/proc/self/statm")
-    if not enabled or not statm.is_file():
-        yield samples
-        return
-    page_mib = os.sysconf("SC_PAGE_SIZE") / 1024**2
-    stop = Event()
-
-    def observe():
-        try:
-            samples.append(int(statm.read_text().split()[1]) * page_mib)
-        except (OSError, ValueError, IndexError):
-            pass
-
-    def monitor():
-        while not stop.wait(0.002):
-            observe()
-
-    observe()
-    sampler = Thread(target=monitor, daemon=True)
-    sampler.start()
-    try:
-        yield samples
-    finally:
-        stop.set()
-        sampler.join()
-        observe()

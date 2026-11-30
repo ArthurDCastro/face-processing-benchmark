@@ -41,7 +41,7 @@ def affine(array, matrix, size):
     )
 
 
-def prepare_geometry(image, detect, aligners):
+def prepare_geometry(image, detect, aligners, *, timings=None):
     """Call the detector once and return serializable geometry and live aligned images."""
     height, width = image.shape[:2]
     source_bounds = [0, 0, width, height]
@@ -67,6 +67,8 @@ def prepare_geometry(image, detect, aligners):
     except PROCESSING_ERRORS as exc:
         detection = {"status": "error", "error": str(exc), "box": None}
     detection["ms"] = (perf_counter() - started) * 1000
+    if timings is not None:
+        timings.values["detection_ms"] = detection["ms"]
 
     for condition, aligner in aligners.items():
         if detection["box"] is None:
@@ -76,7 +78,10 @@ def prepare_geometry(image, detect, aligners):
             continue
         started = perf_counter()
         try:
-            result = aligner.align(image, tuple(detection["box"]))
+            box = tuple(detection["box"])
+            result = (aligner.align(image, box) if timings is None else timings.call(
+                f"{condition}_render_ms", aligner.align, image, box,
+            ))
             elapsed = (perf_counter() - started) * 1000
             shape = {
                 "status": "ok", "matrix": result.matrix.tolist(),
@@ -89,6 +94,9 @@ def prepare_geometry(image, detect, aligners):
                 shape["valid_bounds"] = rectangle(result.valid_mask)
                 if shape["valid_bounds"] is None:
                     raise ValueError("Padding retained no valid original pixels")
+                shape["rectangular_coverage"] = bool(
+                    np.count_nonzero(result.valid_mask) == area(shape["valid_bounds"])
+                )
                 inverse = cv2.invertAffineTransform(result.matrix)
                 support = affine(result.valid_mask.astype(np.float32), inverse, (width, height))
                 shape["source_bounds"] = rectangle(support == 1)
@@ -137,18 +145,30 @@ def common_prediction(mask, condition, shape, bounds):
     return affine(mask.astype(np.float32, copy=False), inverse, (right - left, bottom - top))
 
 
-def score_mask(mask, transformed, original, condition, shape, common, *, threshold, tolerance, full=None):
+def score_mask(mask, transformed, original, condition, shape, common, *, threshold, tolerance,
+               full=None, timings=None):
     def score(prediction, reference):
         return evaluate_alpha_segmentation(
             prediction, reference, threshold=threshold, boundary_tolerance_px=tolerance,
         )
 
-    full = score(mask, transformed) if full is None else full
+    if full is None:
+        full = (score(mask, transformed) if timings is None
+                else timings.call("full_metrics_ms", score, mask, transformed))
     scores = {f"{key}_full": value for key, value in full.items()}
-    if common is not None:
-        if condition == "C0" and area(common) == original.size:
+    if area(common):
+        same_domain = (
+            condition == "C0" and area(common) == original.size
+            or condition == "C2" and tuple(common) == tuple(shape["source_bounds"])
+            or condition == "C1" and area(common) == original.size
+            and shape["matrix"][0][2] == shape["matrix"][1][2] == 0
+        )
+        if same_domain:
             controlled = full
         else:
-            controlled = score(common_prediction(mask, condition, shape, common), region(original, common))
+            def score_common():
+                return score(common_prediction(mask, condition, shape, common), region(original, common))
+
+            controlled = (score_common() if timings is None else timings.call("common_metrics_ms", score_common))
         scores.update({f"{key}_common": value for key, value in controlled.items()})
     return scores

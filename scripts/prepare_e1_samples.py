@@ -134,6 +134,13 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def preparation_fingerprint(config_path: Path) -> str:
+    config = yaml_config(config_path, "experiment")
+    # Centering success is an evaluation setting, independent of prepared geometry.
+    config["evaluation"].pop("normalized_success_threshold", None)
+    return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
 def prepare(config_path: Path, *, limit: int | None, output: Path | None) -> Path:
     experiment = yaml_config(config_path, "experiment")
     if (experiment["experiment_id"], experiment["dataset_id"]) != ("e1_centering", "lfw"):
@@ -199,7 +206,8 @@ def prepare(config_path: Path, *, limit: int | None, output: Path | None) -> Pat
         "reference_rule": experiment["evaluation"]["face_reference_rule"],
         "rendering_policy": canvas["rendering_policy"], "opencv_version": cv2.__version__,
         "source_manifest_sha256": sha256(manifest), "source_validation_sha256": sha256(report),
-        "experiment_config_sha256": sha256(config_path), "manifest_sha256": sha256(output),
+        "experiment_config_sha256": sha256(config_path),
+        "preparation_config_sha256": preparation_fingerprint(config_path), "manifest_sha256": sha256(output),
         "excluded_entries": rejected,
     }
     output.with_suffix(".json").write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")

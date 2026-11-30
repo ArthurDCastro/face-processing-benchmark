@@ -38,7 +38,7 @@ E_n = \frac{E_c}{\sqrt{W_{out}^2+H_{out}^2}}
 T_c = \frac{\#\{\text{entradas com saída válida e } E_n \leq \tau\}}{N_{total}}\times 100
 \]
 
-O limiar normalizado \(\tau\) será fixado no protocolo. Para **reproduzir os testes anteriores**, também será reportada separadamente a taxa com tolerância de **15 px em imagens 500 × 500**, sem confundir esse resultado com avaliações em outras resoluções.
+O critério principal usa \(\tau=0{,}0212\), calculado na diagonal da saída. É uma aproximação de 15 px na tela 500 × 500. Para **reproduzir os testes anteriores**, também será reportada separadamente a taxa com tolerância de **15 px em imagens 500 × 500**, sem confundir esse resultado com avaliações em outras resoluções.
 
 **Atenção:** usar como referência o rosto transformado a partir da anotação/posição estimada na entrada, **não** o centro da detecção gerada pelo próprio modelo; isso evitaria erros artificiais iguais a zero.
 
@@ -72,15 +72,20 @@ IoU = \frac{|P\cap G|}{|P\cup G|}, \qquad Dice = \frac{2|P\cap G|}{|P|+|G|}
 
 \(P\) é a máscara prevista binária e \(G\), a máscara de referência binária. Máscaras alfa serão binarizadas **com o mesmo limiar fixado previamente**, inclusive para métodos que produzem saídas contínuas. O Boundary F1 exige explicitar a tolerância (em pixels ou normalizada pela diagonal) e a regra de correspondência entre bordas.
 
+A tolerância definitiva é `min(10, max(2, 0.002 * hypot(largura, altura)))`
+em pixels, com dimensões da foto original. No E3, C0, C1 e C2 usam o mesmo
+valor nas regiões completa e comum. O contorno interno e a correspondência
+euclidiana por vizinho mais próximo nas duas direções seguem a definição
+existente. A tolerância é a mesma para todas as configurações e independe
+da largura da trimap.
+
 ### Métricas de alpha matting
 
 | Métrica | Definição | Melhor resultado |
 |---|---|---|
 | SAD | Soma das diferenças absolutas de alfa | Menor |
 | MSE | Média dos erros quadráticos de alfa | Menor |
-| MAE (complementar) | Média das diferenças absolutas de alfa | Menor |
-| Gradient Error (complementar) | Diferenças de gradiente na transparência | Menor |
-| Connectivity Error (complementar) | Diferenças estruturais das regiões de transparência | Menor |
+| MAE | Média das diferenças absolutas de alfa | Menor |
 
 Com alfa de referência \(\alpha_i\) e alfa previsto \(\hat\alpha_i\), normalizados em \([0,1]\):
 
@@ -90,9 +95,24 @@ MSE=\frac{1}{N}\sum_{i=1}^{N}(\alpha_i-\hat\alpha_i)^2, \qquad
 MAE=\frac{SAD}{N}
 \]
 
-Como o **SAD cresce com a quantidade de pixels**, registrar também MAE e resolução. As definições e normalizações de Gradient Error e Connectivity Error devem seguir uma implementação de referência fixa.
+Como o **SAD cresce com a quantidade de pixels**, registrar também MAE e resolução.
 
-**Semântica das saídas.** A máscara inicial do GrabCut e a máscara binarizada do MBS entram na comparação de segmentação. O mapa de saliência do MBS representa relevância visual. Para SAD, MSE e MAE dos clássicos antes do refinamento, identificar as máscaras 0/1 como aproximações de alfa. O Closed-Form Matting e o MODNet estimam alfa. A semântica da saída do checkpoint BiRefNet Portrait deverá ser verificada antes de aplicar métricas alfa. As máscaras verdadeiras ficam reservadas à avaliação.
+**Semântica das saídas.** A máscara inicial do GrabCut e a máscara binarizada do MBS entram na comparação de segmentação. O mapa de saliência do MBS representa relevância visual. Para SAD, MSE e MAE dos clássicos antes do refinamento, identificar as máscaras 0/1 como aproximações de alfa. O Closed-Form Matting e o MODNet estimam alfa. O BiRefNet Portrait fornece probabilidade contínua de primeiro plano, usada como aproximação de alfa. As máscaras verdadeiras ficam reservadas à avaliação.
+
+IoU, Dice e Boundary F1 são adimensionais em `[0, 1]`, com valores
+maiores indicando melhor concordância. Duas máscaras binárias vazias
+resultam em IoU e Dice iguais a 1. Se apenas uma estiver vazia, ambas as
+métricas valem 0. Boundary F1 é indefinido se os dois contornos estiverem
+vazios, e vale 0 se apenas um estiver vazio. Valores indefinidos aparecem
+como célula vazia no CSV e `null` no JSON. SAD é a soma não escalada dos
+erros de alfa em `[0, N]`, onde `N` é o número de pixels avaliados.
+MSE e MAE são médias por pixel em `[0, 1]`. As três métricas de alfa
+continuam definidas para máscaras vazias válidas.
+
+Uma falha de execução registra imagem, configuração, etapa e motivo, sem
+criar predição artificial ou imputar métricas. Se a região comum do E3
+estiver vazia, o registro recebe `empty_common_region` e preserva a
+avaliação possível da imagem completa.
 
 ### Efeito pareado do refinamento
 
@@ -169,12 +189,34 @@ Fixar hardware, versões, dispositivo (CPU/GPU), número de threads, resolução
 
 - Limiar de centralização correta e seu critério normalizado.
 - Limiar de binarização das máscaras alfa.
-- Tolerância espacial do Boundary F1.
+
 - Estratégia de preenchimento e parâmetros do recorte.
 - Regras de inicialização do GrabCut, conversão do mapa de saliência do MBS e geração de trimaps morfológicas para o Closed-Form Matting.
 - Política de falhas e denominadores das métricas.
 - Resolução de entrada, tratamento de máscaras e configurações dos modelos.
-- Repetições, aquecimento e método de medida de memória/tempo.
+
 - Estratégia de análise estatística e tratamento de múltiplas comparações.
 
 Essas escolhas serão detalhadas na definição dos cenários experimentais e congeladas antes da execução com o P3M-500-NP.
+
+## Estatística descritiva e intervalos de confiança
+
+O script `scripts/analyze_experiment.py` calcula média, mediana, desvio
+padrão amostral, quartis, mínimo, máximo e contagens de valores válidos,
+indefinidos, indisponíveis e falhas. A média e o IC usam o mesmo peso por
+linha válida. Um grupo com uma única observação não tem desvio padrão
+amostral definido.
+
+O IC de 95% da média do indicador principal e das diferenças pareadas
+usa 2.000 reamostragens com reposição e semente 42, pelos percentis 2,5 e
+97,5. Cada sorteio usa a mesma lista de fotos em todos os grupos e
+comparações do experimento. Um sorteio sem linhas válidas para uma
+estimativa não define uma média. O JSON registra a quantidade de
+sorteios válidos para cada IC. A unidade de reamostragem é a foto original. No E1, todas as
+transformações da mesma foto entram juntas. No E2, o pareamento une
+configurações pelo identificador da foto. No E3, C1 e C2 são comparados
+com C0 dentro da mesma configuração, na região comum e na imagem
+completa quando disponíveis. Os deltas usam direita menos esquerda. O
+indicador principal é o erro normalizado no E1, IoU no E2 e IoU na região
+comum no E3. O plano usa estatística descritiva e intervalos, sem
+testes formais de hipótese ou p-valores.

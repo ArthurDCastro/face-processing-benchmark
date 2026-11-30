@@ -41,12 +41,13 @@ python scripts/prepare_e1_samples.py
 python scripts/run_all.py --mode test
 ```
 
-Por padrão, o E2 roda no cenário combinado `E2-S3`. Uma única inferência
+Em desenvolvimento, o E2 roda por padrão no cenário combinado `E2-S3`. Uma única inferência
 medida por imagem fornece o tempo e a máscara para qualidade. As
 métricas são calculadas após a medição. Use `--e2-scenarios E2-S1 E2-S2` para separar as
-rodadas ou `--retain-c0-alpha` para disponibilizar as máscaras ao E3.
+rodadas. O modo técnico integrado retém o alfa de C0 para verificar seu reaproveitamento no E3.
 
-O E3 usa YuNet por padrão. O `run_all.py` encaminha `--detector` ao E3.
+O E3 final usa YuNet. Em desenvolvimento, o `run_all.py` também aceita
+`--detector` para testar outro detector no E3.
 A comparação dos quatro detectores no E1 segue o protocolo.
 
 ```bash
@@ -74,14 +75,16 @@ No fim de cada experimento, o terminal resume os tempos registrados e as
 métricas médias por modelo e condição. A média de tempo dá o mesmo peso
 a cada imagem, mesmo quando há repetições no E2-S2.
 
-Antes de usar `ppm500`, registre o detector escolhido no E1 e fixe a
-tolerância do Boundary F1, o aquecimento e o número de threads.
-[Configuração e retomada](docs/CONFIGURACAO_EXPERIMENTOS.md)
+No modo `ppm500`, o E2 executa S1 e S2 separados por padrão. O S2 usa
+dois aquecimentos, cinco repetições e uma thread de CPU. A avaliação
+final fica disponível após selecionar o raio, validar a rodada técnica
+e registrar o congelamento.
+[Seleção, validação e execução final](docs/CONFIGURACAO_EXPERIMENTOS.md#congelamento-e-execução-final)
 
-O E1 exporta as imagens alinhadas em PNG por padrão. O CSV do E1
+O executor independente do E1 exporta as imagens alinhadas em PNG por padrão. O modo final integrado usa apenas resultados numéricos. O CSV do E1
 registra o caminho em `output_image`. Use `--no-export-images` no
 executor `scripts/run_e1.py` para uma rodada apenas numérica. O E3 usa
-o detector escolhido no E1 e aplica o alinhamento às fotos do seu
+YuNet como detector fixo e aplica o alinhamento às fotos do seu
 próprio dataset.
 
 ## Documentação
@@ -91,6 +94,7 @@ próprio dataset.
 - [Métodos](docs/METODOS_SELECIONADOS.md)
 - [Datasets](docs/DATASETS_SELECIONADOS.md)
 - [Etapas do projeto](ETAPAS.md)
+- [Licenças e atribuições](docs/LICENSES_AND_ATTRIBUTIONS.md)
 
 ### Comparações visuais
 
@@ -99,12 +103,13 @@ Gere pranchas a partir dos resultados de uma execução:
 ```bash
 python scripts/generate_comparisons.py --run-dir CAMINHO_DO_E2 --n 3 --method grabcut
 python scripts/generate_comparisons.py --run-dir CAMINHO_DO_E3 --path foto.jpg --condition C2
-python scripts/generate_comparisons.py --run-dir CAMINHO_DO_E2 --all-methods
+python scripts/generate_comparisons.py --all-methods
 ```
 
 O primeiro comando seleciona as melhores e piores linhas por configuração.
 O segundo aceita o caminho, o nome ou o ID da imagem. Ao passar o diretório
-principal do benchmark, indique também `--experiment e1`, `e2` ou `e3`.
+principal do benchmark, use `--experiment e1`, `e2` ou `e3` para limitar a
+geração a um deles. Sem `--run-dir`, o script usa o `run_all` mais recente.
 Com `--all-methods`, o script gera por padrão o melhor e o pior resultado
 válido de cada configuração e condição e organiza os PNGs em subpastas.
 [Critérios e conteúdo das pranchas](docs/CONFIGURACAO_EXPERIMENTOS.md#comparações-visuais)

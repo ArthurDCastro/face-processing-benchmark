@@ -18,6 +18,7 @@ from create_test_samples import SAMPLE_COUNT, raw_file, read_samples, unique_can
 
 from face_processing_benchmark.evaluation.segmentation_metrics import (
     evaluate_binary_segmentation,
+    boundary_tolerance_px,
 )
 from face_processing_benchmark.methods.segmentation.classical.grabcut import (
     GrabCutConfig,
@@ -44,6 +45,7 @@ def process_sample(
     name: str,
     segmenter: GrabCutSegmenter,
     threshold: float,
+    boundary_policy: dict,
 ) -> dict:
     image_id, image_path, matte_path = sample
     record = {
@@ -127,7 +129,8 @@ def process_sample(
             raise ValueError(f"Expected an aligned 8-bit grayscale matte: {matte_path}")
         reference_alpha = matte.astype(np.float32) / 255
         record.update(evaluate_binary_segmentation(
-            result.mask, reference_alpha, threshold=threshold
+            result.mask, reference_alpha, threshold=threshold,
+            boundary_tolerance_px=boundary_tolerance_px(width, height, **boundary_policy),
         ))
 
         stage = "visuals"
@@ -168,6 +171,8 @@ def run(
         if common["schema_version"] != 2 or common["kind"] != "common":
             raise ValueError("Expected a version 2 common configuration")
         threshold = common["policies"]["segmentation"]["binary_threshold"]
+        boundary_policy = common["policies"]["segmentation"]["metrics"]["boundary_f1"]["tolerance"]
+        boundary_tolerance_px(1, 1, **boundary_policy)
         if type(threshold) not in (int, float) or not 0 < threshold <= 1:
             raise ValueError("binary_threshold must be in (0, 1]")
         seed = common["seed"]
@@ -182,7 +187,7 @@ def run(
         (run_dir / kind).mkdir()
 
     records = [
-        process_sample(root, run_dir, sample, f"{index:02d}", segmenter, threshold)
+        process_sample(root, run_dir, sample, f"{index:02d}", segmenter, threshold, boundary_policy)
         for index, sample in enumerate(samples, 1)
     ]
     with (run_dir / "per_image.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -210,7 +215,7 @@ def run(
             record["failure_stage"] for record in records if record["failure_stage"]
         )),
         "metrics": {},
-        "boundary_f1_status": "pending_protocol_tolerance_and_matching_rule",
+        "boundary_policy": boundary_policy,
         "alpha_evaluation": "binary_0_1_approximation",
         "median_segmentation_ms": median(times) if times else None,
         "parameters": parameters,

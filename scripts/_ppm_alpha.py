@@ -23,6 +23,7 @@ from create_test_samples import (
 
 from face_processing_benchmark.evaluation.segmentation_metrics import (
     evaluate_alpha_segmentation,
+    boundary_tolerance_px,
 )
 from face_processing_benchmark.core.interfaces import PersonSegmenter
 
@@ -71,7 +72,7 @@ def process_sample(
     sample: Sample,
     segmenter: TimedTorchSegmenter,
     threshold: float,
-    tolerance: float,
+    tolerance: dict,
     *,
     method: str,
     output_semantics: str,
@@ -98,11 +99,8 @@ def process_sample(
 
         stage = "segmentation"
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        if segmenter.device.type == "cuda":
-            segmenter.torch.cuda.reset_peak_memory_stats(segmenter.device)
         result = segmenter.segment(rgb)
         record.update({name: getattr(result, name) for name in TIMINGS})
-        record.update(memory_stats(segmenter))
         internal_size = getattr(result, "internal_size_wh", None)
         if internal_size is not None:
             record["internal_width"], record["internal_height"] = internal_size
@@ -132,7 +130,7 @@ def process_sample(
         # Only overlap and boundary metrics threshold alpha.
         record.update(evaluate_alpha_segmentation(
             alpha, reference.astype(np.float32) / 255,
-            threshold=threshold, boundary_tolerance_px=tolerance,
+            threshold=threshold, boundary_tolerance_px=boundary_tolerance_px(width, height, **tolerance),
         ))
 
         stage = "visual"
@@ -163,15 +161,12 @@ def run_alpha_validation(
     load_segmenter: Callable[[], TimedTorchSegmenter],
 ) -> Path:
     common = yaml.safe_load((ROOT / "configs/common.yaml").read_text(encoding="utf-8"))
-    e2 = yaml.safe_load((ROOT / "configs/experiments/e2_background_removal.yaml").read_text(
-        encoding="utf-8"
-    ))
-    threshold = common["policies"]["segmentation"]["binary_threshold"]
-    tolerance = e2["classical_refinement"]["development_boundary_tolerance_px"]
+    settings = common["policies"]["segmentation"]
+    threshold = settings["binary_threshold"]
+    tolerance = settings["metrics"]["boundary_f1"]["tolerance"]
+    boundary_tolerance_px(1, 1, **tolerance)
     if type(threshold) not in (float, int) or not 0 < threshold <= 1:
         raise ValueError("binary_threshold must be in (0, 1]")
-    if type(tolerance) not in (float, int) or not np.isfinite(tolerance) or tolerance < 0:
-        raise ValueError("development_boundary_tolerance_px must be finite and nonnegative")
 
     manifest = root / DATASET / "processed" / "test_samples.csv"
     samples = read_samples(manifest)
@@ -186,6 +181,8 @@ def run_alpha_validation(
     if segmenter.cuda_fallback_reason is not None:
         print(f"{method} auto selected CPU: {segmenter.cuda_fallback_reason}", file=sys.stderr)
     load_memory = memory_stats(segmenter)
+    if segmenter.device.type == "cuda":
+        segmenter.torch.cuda.reset_peak_memory_stats(segmenter.device)
     output_dir.mkdir(parents=True, exist_ok=True)
     output = Path(mkdtemp(prefix="run-", dir=output_dir))
     records = [
@@ -201,12 +198,7 @@ def run_alpha_validation(
         writer.writerows(records)
 
     successful = [record for record in records if record["status"] == "ok"]
-    cuda_peaks = [
-        record["cuda_peak_allocated_mib"] for record in records
-        if record["cuda_peak_allocated_mib"] is not None
-    ]
     memory = memory_stats(segmenter)
-    memory["cuda_peak_allocated_mib"] = max(cuda_peaks, default=None)
     summary = {
         "method": method, "dataset": DATASET, "sample_count": len(records),
         "successful": len(successful), "failed": len(records) - len(successful),
@@ -217,8 +209,8 @@ def run_alpha_validation(
         "load_ms": segmenter.load_ms, "load_memory": load_memory,
         "parameters": parameters, "checkpoint_sha256": segmenter.checkpoint_sha256,
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
-        "binary_threshold": threshold, "boundary_tolerance_px": tolerance,
-        "memory_scope": "Process lifetime peak RSS and per-image PyTorch CUDA peak allocated",
+        "binary_threshold": threshold, "boundary_policy": tolerance,
+        "memory_scope": "Process lifetime peak RSS and model-block PyTorch CUDA peak allocated",
         "visual_panel_order": ["original", "alpha", "cutout_on_black", "reference"],
         "metrics": {}, "timings": {}, "memory": memory,
     }

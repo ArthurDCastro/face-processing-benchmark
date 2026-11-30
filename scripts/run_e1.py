@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import hashlib
 import sqlite3
 from collections import defaultdict
 import logging
@@ -15,10 +16,17 @@ from tempfile import mkdtemp
 from time import perf_counter
 
 import yaml
+if __name__ == "__main__":
+    from _benchmark_threads import configure_native_cpu
+
+    configure_native_cpu()
+
 import cv2
+from _run_manifest import record_stage
 from _e2_environment import environment
 from _e2_results import fingerprint, journal, new_run_dir, sha256, write_csv, write_json
 from create_test_samples import raw_file, read_samples
+from prepare_e1_samples import preparation_fingerprint
 from run_e2 import ROOT, load_yaml, read_rgb
 from run_e3 import load_detector
 
@@ -49,7 +57,15 @@ def selection(path, technical):
     lfw = load_yaml(paths["datasets"], "datasets")["datasets"]["lfw"]
     manifest = ROOT / experiment["sampling"]["manifest"]
     metadata = json.loads(manifest.with_suffix(".json").read_text())
-    if metadata["manifest_sha256"] != sha256(manifest) or metadata["experiment_config_sha256"] != sha256(path):
+    old_config = path.read_bytes().replace(
+        b"normalized_success_threshold: 0.0212",
+        b"normalized_success_threshold: null # TODO: Set the normalized threshold before evaluation.",
+        1,
+    )
+    prepared = metadata.get("preparation_config_sha256")
+    matches = (prepared == preparation_fingerprint(path) if prepared else
+               metadata["experiment_config_sha256"] in (sha256(path), hashlib.sha256(old_config).hexdigest()))
+    if metadata["manifest_sha256"] != sha256(manifest) or not matches:
         raise ValueError("E1 manifest or preparation configuration changed; regenerate the manifest")
     if metadata["seed"] != common["seed"]:
         raise ValueError("E1 manifest seed differs from the common configuration")
@@ -136,7 +152,6 @@ def evaluate(transformed, detect, aligners, reference, target, historical, thres
                     except PROCESSING_ERRORS as exc:
                         row.update(status="error", failure_stage="image_export", error_reason=str(exc))
             row.update(alignment_ms=elapsed, total_ms=detection_ms + elapsed)
-        row.update(processing_memory(None))
         yield row
 
 
@@ -176,6 +191,7 @@ def export(output, store, identity):
     failures = sum(r["status"] == "error" for r in rows)
     write_json(output / "summary.json", {
         "expected_rows": identity["expected_rows"], "recorded_rows": len(rows), "failed_rows": failures,
+        "process_memory": processing_memory(None), "opencv_threads": cv2.getNumThreads(),
         "detector_signatures": {name: store.get(f"detector:{name}") for name in identity["detectors"]},
     })
     return failures
@@ -199,7 +215,8 @@ def run(args):
     historical = metrics["historical_success"]["max_error_px_inclusive"]
     dataset_root = (ROOT / common["paths"]["datasets_root"]).resolve()
     identity = {
-        "dataset": "lfw", "images": list(selected), "manifest_sha256": sha256(manifest),
+        "dataset": "lfw", "images": list(selected), "manifest": str(manifest),
+        "manifest_sha256": sha256(manifest),
         "technical_sha256": sha256(technical) if technical else None,
         "config_sha256": {name: sha256(path) for name, path in (*paths.items(), ("e1", args.config))},
         "detectors": experiment["method_ids"], "strategies": STRATEGIES,
@@ -215,6 +232,7 @@ def run(args):
         root = ROOT / "results/e1_centering"
         root.mkdir(parents=True, exist_ok=True)
         output = Path(mkdtemp(prefix="run-", dir=root))
+    cv2.setNumThreads(common["execution"]["threads"])
     aligners = {"padding": PaddingAligner(PaddingConfig(target)), "cropping": CroppingAligner(CroppingConfig(target))}
     with experiment_logging("E1", args.log_level, output / "execution.log" if args.log_file else None) as log:
         with journal(output, identity, resume=bool(args.resume)) as store:
@@ -303,6 +321,7 @@ def run(args):
                     model = None
             finally:
                 failures = export(output, store, identity)
+                record_stage(output, ROOT, (*paths.values(), args.config), identity)
             report_table(store, log)
             log.finish()
     return output, failures

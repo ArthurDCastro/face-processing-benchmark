@@ -10,8 +10,9 @@ configuration_ids_from: e2_background_removal.configurations
 final_sample_ids_from: e2_background_removal.modes.final_evaluation
 preprocessing:
   detector:
-    method_id: yunet # Provisional default; override with --detector.
-    selection_status: provisional
+    method_id: yunet # Fixed by project decision before final evaluation.
+    selection_status: fixed
+    selection_basis: project_decision_before_final_evaluation
     selection_evidence: null # Record the E1 result when the detector has been selected.
     selection_experiment_id: e1_centering
     fixed_across_images_and_methods: true
@@ -29,8 +30,7 @@ conditions:
     geometry: translate_and_pad
     deliberate_crop: false
     record_source_pixel_loss: true
-    # The protocol allows border loss on a fixed canvas, while the methods
-    # document calls for full source retention. Resolve before freezing C1.
+    # Source content can leave the fixed canvas after translation.
     canvas_policy: fixed_source_size
     padding_rule: existing_enlarged_blurred_rgb
   C2:

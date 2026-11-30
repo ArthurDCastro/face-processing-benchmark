@@ -5,14 +5,12 @@ import argparse
 import csv
 import hashlib
 import json
-import os
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from statistics import median
 from tempfile import mkdtemp
-from threading import Event, Thread
 from time import perf_counter
 
 import cv2
@@ -26,8 +24,10 @@ from create_test_samples import (
     unique_candidates,
 )
 
+from face_processing_benchmark.evaluation.e2 import processing_memory
 from face_processing_benchmark.evaluation.segmentation_metrics import (
     evaluate_alpha_segmentation,
+    boundary_tolerance_px,
 )
 from face_processing_benchmark.methods.segmentation.classical.closed_form_matting import (
     ClosedFormMattingConfig,
@@ -49,7 +49,6 @@ ROOT = Path(__file__).resolve().parents[1]
 DATASET = "ppm100"
 STAGES = ("base", "trimap", "refinement")
 METRICS = ("iou", "dice", "boundary_f1", "sad", "mse", "mae")
-RSS_PATH = Path("/proc/self/statm")
 
 
 @dataclass(frozen=True)
@@ -57,34 +56,17 @@ class ComparisonConfig:
     refinement: RefinementConfig
     matting: ClosedFormMattingConfig
     threshold: float
-    boundary_tolerance_px: float
-
-
-def rss_mib() -> float:
-    return int(RSS_PATH.read_text().split()[1]) * os.sysconf("SC_PAGE_SIZE") / 1024**2
+    boundary_policy: dict
 
 
 @contextmanager
 def measure_stage(measurements: dict, stage: str):
-    stop = Event()
-    peak = rss_mib()
-
-    def sample_rss():
-        nonlocal peak
-        while not stop.wait(0.002):
-            peak = max(peak, rss_mib())
-
-    sampler = Thread(target=sample_rss)
-    sampler.start()
     started = perf_counter()
     try:
         yield
     finally:
-        elapsed_ms = (perf_counter() - started) * 1000
-        stop.set()
-        sampler.join()
-        measurements[f"{stage}_ms"] = elapsed_ms
-        measurements[f"{stage}_peak_rss_mib"] = max(peak, rss_mib())
+        measurements[f"{stage}_ms"] = (perf_counter() - started) * 1000
+        measurements[f"{stage}_peak_rss_mib"] = processing_memory(None).get("process_peak_rss_mib")
 
 
 def write_png(directory: Path, name: str, image: np.ndarray) -> Path:
@@ -185,9 +167,8 @@ def compare_sample(
             records[1].update(
                 measurements,
                 total_ms=sum(measurements[f"{name}_ms"] or 0 for name in STAGES),
-                peak_rss_mib=max(
-                    measurements[f"{name}_peak_rss_mib"] or 0 for name in STAGES
-                ),
+                peak_rss_mib=max((measurements[f"{name}_peak_rss_mib"] for name in STAGES
+                     if measurements[f"{name}_peak_rss_mib"] is not None), default=None),
                 status=refined.status,
                 failure_stage=refined.failure_stage,
                 error_reason=refined.error_reason,
@@ -245,7 +226,7 @@ def compare_sample(
             for record, prediction in predictions:
                 record.update(evaluate_alpha_segmentation(
                     prediction, reference, threshold=config.threshold,
-                    boundary_tolerance_px=config.boundary_tolerance_px,
+                    boundary_tolerance_px=boundary_tolerance_px(width, height, **config.boundary_policy),
                 ))
             panels.append(("Reference", matte))
         except (ValueError, OSError, cv2.error) as exc:
@@ -307,17 +288,14 @@ def write_paired_summary(output: Path, deltas: list[dict]) -> None:
 
 
 def run(args: argparse.Namespace) -> Path:
-    if not RSS_PATH.is_file():
-        raise ValueError("Stage RSS measurement requires Linux /proc/self/statm")
     common = yaml.safe_load(args.common_config.read_text(encoding="utf-8"))
     experiment = yaml.safe_load(args.experiment_config.read_text(encoding="utf-8"))
     refinement = RefinementConfig.from_yaml(args.experiment_config)
     threshold = common["policies"]["segmentation"]["binary_threshold"]
-    tolerance = experiment["classical_refinement"]["development_boundary_tolerance_px"]
+    tolerance = common["policies"]["segmentation"]["metrics"]["boundary_f1"]["tolerance"]
+    boundary_tolerance_px(1, 1, **tolerance)
     if type(threshold) not in (int, float) or not 0 < threshold <= 1:
         raise ValueError("binary_threshold must be in (0, 1]")
-    if type(tolerance) not in (int, float) or not np.isfinite(tolerance) or tolerance < 0:
-        raise ValueError("development_boundary_tolerance_px must be finite and nonnegative")
     methods = (
         GrabCutConfig.from_yaml(args.methods_config, rng_seed=common["seed"]),
         MBSConfig.from_yaml(args.methods_config),
@@ -339,7 +317,7 @@ def run(args: argparse.Namespace) -> Path:
     metadata = {
         "comparison": asdict(config), "grabcut": asdict(methods[0]), "mbs": asdict(methods[1]),
         "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
-        "memory": "Linux process RSS sampled every 2 ms and at each stage boundary, MiB",
+        "memory": "Cumulative high-water RSS of each fresh worker at stage boundaries, MiB",
         "timing": "Cold worker per image and base method, refinement includes first solver use",
         "opencv_version": cv2.__version__,
     }

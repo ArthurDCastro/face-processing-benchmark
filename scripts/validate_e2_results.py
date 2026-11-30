@@ -12,6 +12,8 @@ from pathlib import Path
 
 from _e2_results import fingerprint
 
+from face_processing_benchmark.evaluation.segmentation_metrics import boundary_identity, boundary_tolerance_px
+
 METRICS = ("iou", "dice", "boundary_f1", "sad", "mse", "mae")
 SUCCESS = ("ok", "skipped_uniform")
 NEURAL = {"modnet", "birefnet_portrait"}
@@ -133,7 +135,7 @@ def validate_view(output, config, summary, results_file, pairs_file, performance
         load = summary["method_loads"][spec["method"]]["signature"]
         digest = fingerprint({
             "configuration": spec, "method": load, "threshold": config["threshold"],
-            "boundary_tolerance_px": config["boundary_tolerance_px"],
+            **boundary_identity(config),
             "refinement": config["classical_refinement"] if spec["refined"] else None,
         })
         if row["config_hash"] != digest or any(
@@ -160,8 +162,17 @@ def validate_view(output, config, summary, results_file, pairs_file, performance
                 if int(row[field]) < 1:
                     raise ValueError(f"Invalid image dimensions: {key(row)}")
             if not performance:
+                if config.get("boundary_policy") is not None:
+                    expected_tolerance = boundary_tolerance_px(
+                        int(row["image_width"]), int(row["image_height"]), **config["boundary_policy"],
+                    )
+                    if float(row["boundary_tolerance_px"]) != expected_tolerance:
+                        raise ValueError(f"Boundary tolerance differs from policy: {key(row)}")
                 for field in ("sad", "mse", "mae"):
                     number(row[field], field, None if field == "sad" else 1)
+                if config.get("metric_version"):
+                    for field in ("iou", "dice"):
+                        number(row[field], field, 1)
         for metric in METRICS:
             if row.get(metric):
                 if performance:

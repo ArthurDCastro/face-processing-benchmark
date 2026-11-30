@@ -11,10 +11,17 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import mkdtemp
 from time import perf_counter
+from statistics import fmean, median, stdev
+
+if __name__ == "__main__":
+    from _benchmark_threads import configure_native_cpu
+
+    configure_native_cpu()
 
 import cv2
 import numpy as np
 import yaml
+from _run_manifest import METRIC_VERSION, record_stage
 from _e2_environment import environment, input_identity
 from _e2_results import fingerprint, journal, new_run_dir, sha256, write_csv, write_json
 from create_test_samples import raw_file, read_samples, unique_candidates
@@ -26,7 +33,10 @@ from face_processing_benchmark.evaluation.e2 import (
     Configuration,
     evaluate_image,
     score_predictions,
+    processing_memory,
 )
+
+from face_processing_benchmark.evaluation.segmentation_metrics import boundary_tolerance_px
 
 from face_processing_benchmark.evaluation.run_logging import (
     LEVELS,
@@ -49,7 +59,7 @@ FIELDS = (
     "image_width", "image_height", "internal_width", "internal_height",
     "base_ms", "preprocess_ms", "initialization_ms", "inference_ms", "postprocess_ms",
     "trimap_ms", "refinement_ms", "total_ms",
-    "process_peak_rss_mib", "peak_vram_mib",
+    "process_peak_rss_mib", "peak_vram_mib", "boundary_tolerance_px",
     "trimap_foreground_fraction", "trimap_background_fraction", "trimap_unknown_fraction",
     *METRICS, "status", "failure_stage", "error_reason",
 )
@@ -197,6 +207,10 @@ def image_records(
                 source = raw_file(dataset_root, dataset, relative_image)
                 image = read_rgb(source)
                 identity.update(image_width=image.shape[1], image_height=image.shape[0])
+                if tolerance is not None:
+                    identity["boundary_tolerance_px"] = boundary_tolerance_px(
+                        image.shape[1], image.shape[0], **tolerance,
+                    )
             except PROCESSING_ERRORS as exc:
                 failure = ("image_read", str(exc))
         if failure is not None:
@@ -243,7 +257,7 @@ def image_records(
                 image, load_reference if performance is None else None,
                 segmenter=segmenter, configurations=configurations, refiner=refiner,
                 refiner_error=refiner_error, threshold=threshold,
-                boundary_tolerance_px=tolerance, profile_rss=performance is not None and not warmup,
+                boundary_tolerance_px=identity.get("boundary_tolerance_px"),
                 before_refinement=(lambda cfg: log.processing(tasks[cfg.identifier]))
                 if performance is None and not initial.refined else None,
                 on_prediction=capture if collect else retain if retain_dir is not None and not combined else None,
@@ -271,7 +285,7 @@ def image_records(
             first = measured[0][1]
             predictions = [(row.copy(), captured.get(row["configuration_id"])) for row in first]
             quality_rows = score_predictions(
-                predictions, load_reference, image.shape[:2], threshold, tolerance,
+                predictions, load_reference, image.shape[:2], threshold, identity.get("boundary_tolerance_px"),
                 on_prediction=retain if retain_dir is not None else None,
             )
             for row, quality in zip(first, quality_rows, strict=True):
@@ -349,15 +363,13 @@ def run(args: argparse.Namespace) -> tuple[Path, int]:
     threshold = common["policies"]["segmentation"]["binary_threshold"]
     if not finite_number(threshold) or not 0 < threshold <= 1:
         raise ValueError("binary_threshold must be in (0, 1]")
-    tolerance = (
-        experiment["classical_refinement"]["development_boundary_tolerance_px"]
-        if args.mode != "final_evaluation"
-        else experiment["evaluation"]["final_boundary_tolerance_px"]
-    )
-    if scenario == "E2-S2":
-        tolerance = None
-    elif not finite_number(tolerance) or tolerance < 0:
-        raise ValueError("Set a nonnegative Boundary F1 tolerance in pixels for the selected mode")
+    tolerance = None if scenario == "E2-S2" else common["policies"]["segmentation"]["metrics"]["boundary_f1"]["tolerance"]
+    if tolerance is not None:
+        boundary_tolerance_px(1, 1, **tolerance)
+    radius = getattr(args, "trimap_radius", None)
+    if radius is not None:
+        if args.mode == "final_evaluation" or radius not in experiment["classical_refinement"]["development_unknown_band_radii_px"]:
+            raise ValueError("Trimap overrides require a configured development radius")
 
     output_root = args.output_root or (
         ROOT / common["outputs"]["run_directory_template"].format(
@@ -402,6 +414,11 @@ def performance_settings(args, common, grouped) -> dict:
         raise ValueError("Set a positive E2-S2 repetition count")
     if type(threads) is not int or threads < 1:
         raise ValueError("Set a positive E2-S2 thread count")
+    if args.mode == "final_evaluation" and (
+        warmups != settings["warmup_runs"] or threads != common["execution"]["threads"]
+        or (args.scenario == "E2-S2" and repetitions != settings["repetitions"])
+    ):
+        raise ValueError("Final performance requires the configured warmup, repetitions and threads")
     device = args.device or common["execution"]["device"]
     if device not in ("cpu", "cuda"):
         raise ValueError("Expected an explicit E2-S2 device: cpu or cuda")
@@ -426,6 +443,8 @@ def load_refiner(args, grouped, methods_path, log):
 
             solver = ClosedFormMattingConfig.from_yaml(methods_path)
             trimap = RefinementConfig.from_yaml(args.config)
+            if getattr(args, "trimap_radius", None) is not None:
+                trimap = replace(trimap, trimap=replace(trimap.trimap, unknown_band_radius_px=args.trimap_radius))
             refinement_parameters = {"trimap": asdict(trimap.trimap), "solver": asdict(solver)}
             refiner = ClassicalMattingRefiner(trimap, solver)
             _ = refiner.segmenter  # Load once outside per-image measurements.
@@ -446,7 +465,7 @@ def execute(
         "schema_version": 1,
         "scenario": getattr(args, "scenario", "E2-S1"),
         "mode": args.mode, "dataset": dataset,
-        "threshold": threshold, "boundary_tolerance_px": tolerance,
+        "threshold": threshold, "boundary_policy": tolerance, "metric_version": METRIC_VERSION,
         "manifest": str(manifest), "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
         "image_ids": [image_id for image_id, _, _ in samples],
         "input_metadata_sha256": input_identity(samples, dataset_root, dataset),
@@ -454,6 +473,7 @@ def execute(
         "config_files_sha256": {**hashes, "experiment": fingerprint(experiment)},
         "environment": environment(ROOT), "performance": performance,
         "retain_c0_alpha": getattr(args, "retain_c0_alpha", False),
+        "trimap_radius_override": getattr(args, "trimap_radius", None),
         "output_files": {
             "results": common["outputs"]["timing_repetitions"] if performance
             else experiment["outputs"]["per_sample"]["file"],
@@ -487,8 +507,7 @@ def execute(
             name: configs for name, configs in grouped.items()
             if len(pending[name]) < len(samples) * repeats
         }
-        if performance is not None:
-            cv2.setNumThreads(performance["threads"])
+        cv2.setNumThreads(common["execution"]["threads"] if performance is None else performance["threads"])
         refiner = refiner_error = None
         try:
             if any(cfg.refined for configs in remaining.values() for cfg in configs):
@@ -519,6 +538,11 @@ def execute(
                 )
         finally:
             failures = export_results(output, common, identity, store)
+            methods = (ROOT / registry["methods"][name]["config_file"]
+                       for name in sorted(grouped.keys() & {"modnet", "birefnet_portrait"}))
+            record_stage(output, ROOT, (*paths.values(), args.config, *methods), identity,
+                         config_file=common["outputs"]["effective_config"],
+                         summary_file=identity["output_files"]["summary"])
         timing = (row for batch in store.batches() for row in batch)
         quality = (
             {**row, **row.get("quality", {})}
@@ -556,6 +580,7 @@ def runtime_signature(parameters, checkpoint_id, segmenter):
         "device": device, "gpu": gpu,
         "pytorch_version": getattr(getattr(segmenter, "torch", None), "__version__", None),
         "opencv_threads": cv2.getNumThreads(),
+        "pytorch_threads": segmenter.torch.get_num_threads() if hasattr(segmenter, "torch") else None,
     }
 
 
@@ -570,11 +595,12 @@ def run_method(
     try:
         method = method_definition(name, registry, methods_path, seed)
         config = method.config
-        if performance is not None and name in ("modnet", "birefnet_portrait"):
+        if name in ("modnet", "birefnet_portrait"):
             import torch
 
-            torch.set_num_threads(performance["threads"])
-            config = replace(config, device=performance["device"])
+            torch.set_num_threads(performance["threads"] if performance else 1)
+            if performance:
+                config = replace(config, device=performance["device"])
         parameters = asdict(config)
         checkpoint_id = method.checkpoint_id
         segmenter = method.build(config)
@@ -596,13 +622,16 @@ def run_method(
     loads.append({
         "load_ms": load_ms, "adapter_load_ms": getattr(segmenter, "load_ms", None),
         "error": load_error, "cuda_fallback_reason": fallback,
+        "loading_memory": processing_memory(segmenter, after_loading=True),
     })
+    if device and device.startswith("cuda"):
+        segmenter.torch.cuda.reset_peak_memory_stats(segmenter.device)
     store.set(f"method:{name}", {"signature": signature, "loads": loads})
     trimap = (store.get("refiner") or {}).get("parameters")
     hashes = {
         cfg.identifier: fingerprint({
             "configuration": asdict(cfg), "method": signature, "threshold": threshold,
-            "boundary_tolerance_px": tolerance, "refinement": trimap if cfg.refined else None,
+            "boundary_policy": tolerance, "refinement": trimap if cfg.refined else None,
         })
         for cfg in configurations
     }
@@ -661,6 +690,8 @@ def run_method(
                 )
             totals.clear()
         log.active = None
+    loads[-1]["block_memory"] = processing_memory(segmenter)
+    store.set(f"method:{name}", {"signature": signature, "loads": loads})
     log.model_finished(METHOD_NAMES[name], perf_counter() - model_started, len(processed))
 
 
@@ -720,6 +751,16 @@ def export_results(output, common, identity, store) -> int:
     quality_counts = None
     if identity["scenario"] == "E2-S3":
         quality_counts = export_view(files["quality"], files["quality_pairs"], timing=False, first_only=True)
+    times = {config_id: [] for config_id in configs}
+    for batch in store.batches():
+        for row in batch:
+            if row["status"] in SUCCESS and row.get("total_ms") is not None:
+                times[row["configuration_id"]].append(row["total_ms"])
+    timing_statistics = {key: {
+        "count": len(values), "median_ms": median(values) if values else None,
+        "mean_ms": fmean(values) if values else None,
+        "sample_stddev_ms": stdev(values) if len(values) > 1 else None,
+    } for key, values in times.items()}
     refiner = store.get("refiner") or {}
     write_json(output / common["outputs"]["effective_config"], {
         **identity, "methods": {
@@ -733,10 +774,10 @@ def export_results(output, common, identity, store) -> int:
         "closed_form_matting_load_times_ms": refiner.get("load_times_ms", []),
         "closed_form_matting_load_error": refiner.get("error"),
         "opencv_version": cv2.__version__,
-        "memory_scope": (
-            "Process lifetime peak RSS; Linux RSS sampled every 2 ms during algorithm stages "
-            "for E2-S2; CUDA peak allocated by PyTorch per repetition."
-        ),
+        "timing_statistics": timing_statistics,
+        "memory_scope": "Process lifetime high-water RSS and PyTorch peak allocated per model block.",
+        "process_memory": processing_memory(None),
+        "thread_limitations": "OpenCV and PyTorch configured explicitly; native libraries depend on startup environment and backend support.",
     })
     return sum(c["error"] for view in (counts, quality_counts or {}) for c in view.values())
 
@@ -750,6 +791,7 @@ def main() -> int:
                         default="technical_validation")
     parser.add_argument("--configuration", action="append", default=[])
     parser.add_argument("--scenario", choices=("E2-S1", "E2-S2", "E2-S3"), default="E2-S1")
+    parser.add_argument("--trimap-radius", type=int, help="Override the additional trimap radius in development.")
     parser.add_argument("--retain-c0-alpha", action="store_true", help="Opt in to verified E3 baseline reuse.")
     parser.add_argument("--resume", type=Path, help="Resume a run with the same options and inputs.")
     parser.add_argument("--warmup", type=int, help="E2-S2 untimed runs per method and session.")

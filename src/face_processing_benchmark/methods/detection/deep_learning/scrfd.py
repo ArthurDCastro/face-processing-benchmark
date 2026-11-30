@@ -87,7 +87,7 @@ def _non_maximum_suppression(
 
 
 class ScrfdDetector:
-    def __init__(self, config: ScrfdConfig) -> None:
+    def __init__(self, config: ScrfdConfig, *, threads: int | None = None) -> None:
         self.config = config
         try:
             model = config.model_path.read_bytes()
@@ -96,7 +96,14 @@ class ScrfdDetector:
         if hashlib.sha256(model).hexdigest() != config.sha256:
             raise ValueError(f"SCRFD checkpoint SHA-256 mismatch: {config.model_path}")
         try:
-            self._session = ort.InferenceSession(model, providers=["CPUExecutionProvider"])
+            options = {}
+            if threads is not None:
+                session = ort.SessionOptions()
+                session.intra_op_num_threads = threads
+                session.inter_op_num_threads = 1
+                session.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                options["sess_options"] = session
+            self._session = ort.InferenceSession(model, providers=["CPUExecutionProvider"], **options)
         except Exception as exc:
             raise ValueError(f"Cannot load SCRFD checkpoint: {exc}") from exc
 

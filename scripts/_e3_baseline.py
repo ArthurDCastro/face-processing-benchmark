@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from _e2_results import fingerprint, sha256
+from face_processing_benchmark.evaluation.segmentation_metrics import boundary_identity
 from face_processing_benchmark.evaluation.e2 import METRICS, SUCCESS, checked_alpha
 
 
@@ -22,13 +23,15 @@ class Baseline:
         self.summary = json.loads((self.output / "summary.json").read_text())
         if self.config.get("scenario") not in ("E2-S1", "E2-S3") or not self.config.get("retain_c0_alpha"):
             raise BaselineMismatch("E2 run has no verified retained alpha; run E2 with --retain-c0-alpha")
-        keys = ("dataset", "manifest_sha256", "threshold", "boundary_tolerance_px", "environment")
+        keys = ("dataset", "manifest_sha256", "threshold", "environment", "metric_version")
         if "modnet_source_sha256" in identity:
             keys += ("modnet_source_sha256",)
         for key in keys:
             if fingerprint(self.config.get(key)) != fingerprint(identity.get(key)):
                 raise BaselineMismatch(f"E2 baseline differs in {key}; run E2 with --retain-c0-alpha")
         files = self.config["output_files"]
+        if boundary_identity(self.config) != boundary_identity(identity):
+            raise BaselineMismatch("E2 boundary policy differs")
         results = self.output / files.get("quality", files["results"])
         with results.open(newline="", encoding="utf-8") as stream:
             self.rows = {}
@@ -42,14 +45,39 @@ class Baseline:
             "summary_sha256": sha256(self.output / "summary.json"), "results_sha256": sha256(results),
         }
 
-    def check_method(self, method, signature, configs, refiner):
+    def preflight(self, image_ids, configurations):
+        failed = 0
+        for image_id in image_ids:
+            for key, spec in configurations.items():
+                row = self.rows.get((image_id, key))
+                if (row is None or row["condition"] != "C0" or row["dataset"] != self.config["dataset"]
+                        or row["method"] != spec["method"] or row["output_semantics"] != spec["semantics"]
+                        or self.config["configurations"].get(key) != spec):
+                    raise BaselineMismatch(f"Missing or incompatible E2 C0 result for {image_id}/{key}")
+                if row["status"] == "error":
+                    failed += 1
+                    continue
+                if row["status"] not in SUCCESS:
+                    raise BaselineMismatch(f"Unexpected E2 C0 status for {image_id}/{key}: {row['status']}")
+                self.alpha_path(row, image_id, key)
+        return failed
+
+    def alpha_path(self, row, image_id, configuration_id):
+        relative = row.get("alpha_path")
+        path = (self.output / relative).resolve() if relative else None
+        if (path is None or not path.is_relative_to(self.output) or not path.is_file()
+                or not row.get("alpha_sha256")):
+            raise BaselineMismatch(f"E2 C0 alpha missing for {image_id}/{configuration_id}")
+        return path
+
+    def check_method(self, method, signature, configs, refiner, *, check_refiner=True):
         saved = (self.summary["method_loads"].get(method) or {}).get("signature")
         if fingerprint(saved) != fingerprint(signature):
             raise BaselineMismatch(f"E2 parameters, checkpoint or device differ for {method}")
         for cfg in configs:
             if self.config["configurations"].get(cfg.identifier) != vars(cfg):
                 raise BaselineMismatch(f"E2 configuration differs: {cfg.identifier}")
-            if cfg.refined and fingerprint(self.config["classical_refinement"]) != fingerprint(refiner):
+            if cfg.refined and check_refiner and fingerprint(self.config["classical_refinement"]) != fingerprint(refiner):
                 raise BaselineMismatch("E2 refinement parameters differ")
 
     def prediction(self, image_id, cfg, source_digest, reference_digest, shape):
@@ -63,18 +91,15 @@ class Baseline:
             raise BaselineMismatch(f"No successful E2 C0 row for {image_id}/{cfg.identifier}")
         if (row.get("source_sha256"), row.get("reference_sha256")) != (source_digest, reference_digest):
             raise BaselineMismatch(f"E2 image or reference bytes changed for {image_id}")
-        relative = row.get("alpha_path")
-        path = (self.output / relative).resolve() if relative else None
-        if (
-            path is None or not path.is_relative_to(self.output) or not path.is_file()
-            or sha256(path) != row.get("alpha_sha256")
-        ):
-            raise BaselineMismatch(f"E2 alpha is missing or invalid for {image_id}/{cfg.identifier}")
-        mask = checked_alpha(np.load(path, allow_pickle=False), shape, binary=cfg.semantics == "binary_mask")
+        path = self.alpha_path(row, image_id, cfg.identifier)
+        if sha256(path) != row["alpha_sha256"]:
+            raise BaselineMismatch(f"E2 alpha checksum differs for {image_id}/{cfg.identifier}")
+        mask = checked_alpha(np.load(path, allow_pickle=False, mmap_mode="r"), shape,
+                             binary=cfg.semantics == "binary_mask")
         signature = self.summary["method_loads"][cfg.method]["signature"]
         expected = fingerprint({
             "configuration": vars(cfg), "method": signature, "threshold": self.config["threshold"],
-            "boundary_tolerance_px": self.config["boundary_tolerance_px"],
+            **boundary_identity(self.config),
             "refinement": self.config["classical_refinement"] if cfg.refined else None,
         })
         if row["config_hash"] != expected or any(
