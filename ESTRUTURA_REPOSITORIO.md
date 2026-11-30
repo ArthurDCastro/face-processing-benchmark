@@ -247,7 +247,7 @@ face-processing-benchmark/
 - **`core/config.py`** — ler YAML e validar campos obrigatórios, tipos e caminhos, com erros claros.
 - **`core/geometry.py`** — calcular regiões de interesse, transformações e conversões de coordenadas. Não aplicar heurísticas de um modelo específico.
 - **`methods/detection/...`** — um arquivo por detector, encapsulando carregamento, pré-processamento, inferência e conversão de saída para a interface comum.
-- **`methods/alignment/...`** — um arquivo por estratégia de centralização/recorte; retornar também a transformação executada e informações sobre pixels válidos e eventuais preenchimentos.
+- **`methods/alignment/...`** — um arquivo por estratégia de centralização/recorte, com a transformação executada e os limites da região válida.
 - **`methods/segmentation/...`** — um arquivo por segmentador; encapsular sua inicialização, inferência e saída em uma convenção comum. Preservar opcionalmente máscara suave/alfa antes de binarizar.
 
 **Regra:** exemplos como `yunet.py` ou `modnet.py` são candidatos, não uma decisão de pesquisa. A lista definitiva será definida na Etapa 1.

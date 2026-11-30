@@ -91,15 +91,15 @@ def audit_e1(output, inputs):
 def audit_e3(output, state, inputs, config):
     path = output / "per_image_condition.csv"
     rows = unique_rows(path, lambda row: (row["image_id"], row["configuration_id"], row["condition"]))
-    if rows.keys() != set(product(inputs["image_ids"], inputs["configurations"], ("C0", "C1", "C2"))):
+    if rows.keys() != set(product(inputs["image_ids"], inputs["configurations"], ("C0", "C2"))):
         raise ValueError("E3 image/configuration/condition keys differ")
     pairs = unique_rows(output / "paired_differences.csv",
                         lambda row: (row["image_id"], row["configuration_id"], row["condition"]))
-    if pairs.keys() != set(product(inputs["image_ids"], inputs["configurations"], ("C1", "C2"))):
+    if pairs.keys() != set(product(inputs["image_ids"], inputs["configurations"], ("C2",))):
         raise ValueError("E3 paired results are incomplete")
     transformations = unique_rows(output / "transformations.csv",
                                   lambda row: (row["image_id"], row["condition"]))
-    if transformations.keys() != set(product(inputs["image_ids"], ("C0", "C1", "C2"))):
+    if transformations.keys() != set(product(inputs["image_ids"], ("C0", "C2"))):
         raise ValueError("E3 transformation manifest is incomplete")
     counts = Counter()
     baseline = config["baseline"]
@@ -241,7 +241,7 @@ def freeze(selection, technical_run, *, tests_approved):
     state = read_json(technical_run / "manifest.json")
     if (set(state["inputs"]["segmentation"]["configurations"]) != EXPECTED.keys()
             or any(not report["stages"]["e3"].get(f"eligible:{cfg}:{condition}")
-                   for cfg in EXPECTED for condition in ("C1", "C2"))):
+                   for cfg in EXPECTED for condition in ("C2",))):
         raise ValueError("Technical validation requires valid C0 pairs for every configuration and condition")
     technical = read_json(technical_run / "run_manifest.json")
     if "e2-s3" not in technical["effective_stages"] or technical["environment"].get("git_commit") is None:

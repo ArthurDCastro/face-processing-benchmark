@@ -24,7 +24,6 @@ from run_e3 import detector_definition
 from face_processing_benchmark.evaluation.e2 import PROCESSING_ERRORS, SUCCESS
 from face_processing_benchmark.evaluation.e3_geometry import transform_reference
 from face_processing_benchmark.methods.alignment.cropping import CroppingAligner, CroppingConfig
-from face_processing_benchmark.methods.alignment.padding import PaddingAligner, PaddingConfig
 from face_processing_benchmark.methods.alignment.synthetic import render_variant
 
 DEFAULT_METRIC = {"e1": "error_normalized", "e2": "iou", "e3": "iou_common"}
@@ -173,13 +172,13 @@ class Comparisons:
             variants = read_csv(path)
             self.variants = {row["sample_id"]: row for row in variants}
             self.sources = {row["image_id"]: (row["image"], None) for row in variants}
-            self.rows = read_csv(self.path / "per_image.csv")
+            self.rows = [row for row in read_csv(self.path / "per_image.csv") if row["strategy"] == "cropping"]
         else:
             path = ROOT / self.config["manifest"]
             self.check_manifest(path)
             self.sources = {key: (source, matte) for key, source, matte in read_samples(path)}
             if self.experiment == "e3":
-                self.rows = read_csv(self.path / "per_image_condition.csv")
+                self.rows = [row for row in read_csv(self.path / "per_image_condition.csv") if row["condition"] in ("C0", "C2")]
                 self.transforms = {(row["image_id"], row["condition"]): row
                                    for row in read_csv(self.path / "transformations.csv")}
             else:
@@ -218,8 +217,7 @@ class Comparisons:
             if box is None:
                 raise ValueError("Could not reproduce face detection")
             target = tuple(canvas["target_center_fraction_xy"])
-            aligner = (PaddingAligner(PaddingConfig(target)) if row["strategy"] == "padding"
-                       else CroppingAligner(CroppingConfig(target)))
+            aligner = CroppingAligner(CroppingConfig(target))
             aligned = aligner.align(transformed, box).image
             label = "Recreated alignment"
         return [("Source LFW", original), ("Synthetic input", transformed), (label, aligned)]
@@ -230,8 +228,7 @@ class Comparisons:
         condition = row["condition"]
         geometry = self.transforms[row["image_id"], condition]
         args = self.config["alignment"][condition]
-        aligner = (PaddingAligner(PaddingConfig(**args)) if condition == "C1"
-                   else CroppingAligner(CroppingConfig(**args)))
+        aligner = CroppingAligner(CroppingConfig(**args))
         result = aligner.align(image, tuple(json.loads(geometry["face_box"])))
         if result.matrix.tolist() != json.loads(geometry["matrix"]):
             raise ValueError("Recreated alignment does not match the recorded transformation")

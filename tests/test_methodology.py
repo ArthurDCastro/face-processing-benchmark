@@ -33,7 +33,6 @@ def test_e3_uses_source_diagonal_for_both_conditions(monkeypatch):
         "source_size": [1200, 900], "common_bounds": None, "detection": {"status": "ok", "ms": 0},
         "conditions": {
             "C0": {"status": "ok", "output_size": [1200, 900]},
-            "C1": {"status": "ok", "output_size": [1200, 900]},
             "C2": {"status": "ok", "output_size": [400, 400]},
         },
     }
@@ -46,14 +45,14 @@ def test_e3_uses_source_diagonal_for_both_conditions(monkeypatch):
     monkeypatch.setattr(cli, "evaluate_image", evaluate)
     cfg = Configuration("grabcut", "grabcut", False, "binary_mask")
     identity = {"threshold": 0.5, "boundary_policy": {}, "detector": {"method_id": "yunet"}}
-    tasks = {(condition, "grabcut"): None for condition in ("C0", "C1", "C2")}
+    tasks = {(condition, "grabcut"): None for condition in ("C0", "C2")}
     rows = list(cli.condition_records(
-        "image", image, None, geometry, {"C0": image, "C1": image, "C2": cropped},
-        {}, (cfg,), None, None, None, None, identity, SimpleNamespace(processing=lambda _: None),
-        tasks, None, Path("test"),
+        "image", image, None, geometry, {"C0": image, "C2": cropped},
+        (cfg,), None, None, None, None, identity, SimpleNamespace(processing=lambda _: None),
+        tasks, None, Path("test"), None, None, None,
     ))
-    assert observed == [3.0, 3.0]
-    assert [row["boundary_tolerance_px"] for row in rows] == [3.0] * 3
+    assert observed == [3.0]
+    assert [row["boundary_tolerance_px"] for row in rows] == [3.0] * 2
 
 
 def test_final_s2_defaults_and_development_s3(monkeypatch):

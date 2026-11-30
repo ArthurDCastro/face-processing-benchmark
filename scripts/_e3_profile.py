@@ -42,39 +42,3 @@ class Timings:
             return operation(*args, **kwargs)
         finally:
             self.values[stage] = self.values.get(stage, 0.0) + (perf_counter() - started) * 1000
-
-
-class PaddingCache:
-    """Cache only the blurred background bands, with a fixed budget per block."""
-
-    def __init__(self, limit_bytes):
-        self.limit_bytes = limit_bytes
-        self.used_bytes = 0
-        self.bands = {}
-
-    def restore(self, key, image, shape):
-        if key not in self.bands:
-            return None
-        import numpy as np
-
-        from face_processing_benchmark.methods.alignment.affine import warp_rgb
-
-        output = warp_rgb(image, np.asarray(shape["matrix"]), tuple(shape["output_size"]))
-        for y, x, pixels in self.bands[key]:
-            output[y, x] = pixels
-        return output
-
-    def retain(self, key, image, shape):
-        if image is None or key in self.bands or not shape.get("rectangular_coverage"):
-            return
-        left, top, right, bottom = shape["valid_bounds"]
-        h, w = image.shape[:2]
-        size = (w * h - (right - left) * (bottom - top)) * image.shape[2] * image.itemsize
-        if self.used_bytes + size > self.limit_bytes:
-            return
-        sections = (
-            (slice(top), slice(None)), (slice(bottom, None), slice(None)),
-            (slice(top, bottom), slice(left)), (slice(top, bottom), slice(right, None)),
-        )
-        self.bands[key] = [(y, x, image[y, x].copy()) for y, x in sections if image[y, x].size]
-        self.used_bytes += size

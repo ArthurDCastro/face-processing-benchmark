@@ -191,3 +191,28 @@ def test_existing_validation_entrypoints_still_import(cli):
         "test_grabcut", "test_mbs", "compare_classical_matting", "test_modnet", "test_birefnet",
     ):
         assert callable(runpy.run_path(str(ROOT / "scripts" / f"{name}.py"))["main"])
+
+
+def test_paired_metrics_reuse_reference_distance_without_changing_values(monkeypatch):
+    from face_processing_benchmark.evaluation import segmentation_metrics as metrics
+    from face_processing_benchmark.evaluation.e2 import score_predictions
+
+    reference = np.zeros((24, 24), dtype=np.float32)
+    reference[6:19, 4:18] = 1
+    binary = np.roll(reference, 1, axis=0).astype(np.uint8)
+    refined = np.roll(reference, 2, axis=1) * np.float32(0.8)
+    kwargs = {"threshold": 0.5, "boundary_tolerance_px": 2.0}
+    expected = [metrics.evaluate_alpha_segmentation(mask, reference, **kwargs)
+                for mask in (binary, refined)]
+    distance = metrics._edge_distance
+    calls = []
+
+    def count(edge):
+        calls.append(1)
+        return distance(edge)
+
+    monkeypatch.setattr(metrics, "_edge_distance", count)
+    result = list(score_predictions([({}, binary), ({}, refined)], lambda: reference,
+                                    reference.shape, 0.5, 2.0))
+    assert result == expected
+    assert len(calls) == 3

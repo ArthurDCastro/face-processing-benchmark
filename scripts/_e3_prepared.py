@@ -19,7 +19,7 @@ class PreparedImages:
 
     def write(self, image_id, aligned):
         hashes = {}
-        for condition in ("C1", "C2"):
+        for condition in ("C2",):
             if condition not in aligned:
                 continue
             path = self.path(image_id, condition)
@@ -45,7 +45,7 @@ class PreparedImages:
             metadata = self.metadata(image_id)
             metadata.unlink(missing_ok=True)
             metadata.with_suffix(".tmp").unlink(missing_ok=True)
-            for condition in ("C1", "C2"):
+            for condition in ("C2",):
                 path = self.path(image_id, condition)
                 path.unlink(missing_ok=True)
                 path.with_suffix(".tmp").unlink(missing_ok=True)

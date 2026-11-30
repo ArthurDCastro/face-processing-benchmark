@@ -34,14 +34,6 @@ class ImageAlignmentResult:
     valid_mask: NDArray[np.bool_]
     transformed_face_box: FaceBox
 
-    @property
-    def padding_area_px(self) -> int:
-        return self.valid_mask.size - int(np.count_nonzero(self.valid_mask))
-
-    @property
-    def padding_area_fraction(self) -> float:
-        return self.padding_area_px / self.valid_mask.size
-
 
 @dataclass(frozen=True)
 class PersonSegmentationResult:

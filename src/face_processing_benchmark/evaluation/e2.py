@@ -1,7 +1,7 @@
 """In-memory E2 processing for an RGB image and an aligned reference loader."""
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from time import perf_counter_ns
 
@@ -11,7 +11,7 @@ from numpy.typing import NDArray
 
 from face_processing_benchmark.core.interfaces import PersonSegmenter
 from face_processing_benchmark.core.types import PersonSegmentationResult
-from face_processing_benchmark.evaluation.segmentation_metrics import evaluate_alpha_segmentation
+from face_processing_benchmark.evaluation.segmentation_metrics import AlphaReference
 
 METRICS = ("iou", "dice", "boundary_f1", "sad", "mse", "mae")
 PROCESSING_ERRORS = (OSError, ValueError, RuntimeError, ImportError, MemoryError, cv2.error)
@@ -57,6 +57,7 @@ def evaluate_image(
     before_refinement: Callable[[Configuration], None] | None = None,
     score=None,
     on_prediction=None,
+    measure_evaluation=None,
 ) -> Iterator[dict]:
     """Evaluate one method group. Predictions never receive the reference."""
     shape = image.shape[:2]
@@ -149,16 +150,21 @@ def evaluate_image(
 
     yield from score_predictions(
         predictions, reference, shape, threshold, boundary_tolerance_px, score, on_prediction,
+        measure_evaluation,
     )
 
 
 def score_predictions(predictions, reference, shape, threshold, boundary_tolerance_px,
-                      score=None, on_prediction=None):
+                      score=None, on_prediction=None, measure_evaluation=None):
     """Score already measured predictions without invoking the segmenter."""
+    measure = measure_evaluation or (lambda _: nullcontext())
     try:
         reference_alpha = None
-        if any(mask is not None for _, mask in predictions):
-            reference_alpha = checked_alpha(reference(), shape, binary=False)
+        evaluator = None
+        valid_predictions = sum(mask is not None for _, mask in predictions)
+        if valid_predictions:
+            with measure("reference_read_ms"):
+                reference_alpha = checked_alpha(reference(), shape, binary=False)
         reference_error = None
     except PROCESSING_ERRORS as exc:
         reference_error = str(exc)
@@ -168,15 +174,17 @@ def score_predictions(predictions, reference, shape, threshold, boundary_toleran
                 record.update(status="error", failure_stage="reference", error_reason=reference_error)
             else:
                 try:
-                    if score is None:
-                        record.update(evaluate_alpha_segmentation(
-                            mask, reference_alpha, threshold=threshold,
-                            boundary_tolerance_px=boundary_tolerance_px,
-                        ))
-                    else:
-                        record.update(score(mask, reference_alpha))
+                    with measure("metrics_ms"):
+                        if score is None:
+                            if evaluator is None:
+                                evaluator = AlphaReference(reference_alpha, threshold, boundary_tolerance_px,
+                                                           reuse_boundary=valid_predictions > 1)
+                            record.update(evaluator.score(mask))
+                        else:
+                            record.update(score(mask, reference_alpha))
                     if on_prediction is not None:
-                        record.update(on_prediction(record, mask))
+                        with measure("alpha_retention_ms"):
+                            record.update(on_prediction(record, mask))
                 except PROCESSING_ERRORS as exc:
                     record.update(status="error", failure_stage="evaluation", error_reason=str(exc))
         yield record

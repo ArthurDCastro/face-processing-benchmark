@@ -33,17 +33,16 @@ from run_e3 import load_detector
 from face_processing_benchmark.evaluation.e2 import PROCESSING_ERRORS, processing_memory
 from face_processing_benchmark.evaluation.run_logging import LEVELS, Task, experiment_logging
 from face_processing_benchmark.methods.alignment.cropping import CroppingAligner, CroppingConfig
-from face_processing_benchmark.methods.alignment.padding import PaddingAligner, PaddingConfig
 from face_processing_benchmark.methods.alignment.synthetic import render_variant, transform_point
 
 DEFAULT_CONFIG = ROOT / "configs/experiments/e1_centering.yaml"
-STRATEGIES = ("padding", "cropping")
+STRATEGIES = ("cropping",)
 FIELDS = (
     "image_id", "sample_id", "input_id", "scenario_id", "variant_id", "detector",
     "strategy", "seed", "rotation_deg", "scale", "offset_x", "offset_y", "detected",
     "face_count", "crop_valid", "error_px", "error_normalized", "success_15px",
     "success_normalized", "output_width", "output_height", "retained_area_ratio",
-    "relative_face_scale", "artificial_pixels_ratio", "inference_ms", "alignment_ms",
+    "relative_face_scale", "inference_ms", "alignment_ms",
     "total_ms", "process_peak_rss_mib", "output_image", "status", "failure_stage", "error_reason",
 )
 
@@ -100,15 +99,13 @@ def score_alignment(result, reference, target, historical, threshold, strategy, 
     x, y = transform_point(result.matrix, reference)
     error = hypot(x - target[0] * width, y - target[1] * height)
     normalized = error / hypot(width, height)
-    valid = 1 - result.padding_area_fraction
     _, _, face_width, face_height = result.transformed_face_box
     return {
         "error_px": error, "error_normalized": normalized,
         "success_15px": error <= historical if (width, height) == (500, 500) else None,
         "success_normalized": normalized <= threshold if threshold is not None else None,
         "output_width": width, "output_height": height,
-        "retained_area_ratio": valid * width * height / (source_shape[0] * source_shape[1]),
-        "artificial_pixels_ratio": 1 - valid,
+        "retained_area_ratio": width * height / (source_shape[0] * source_shape[1]),
         "relative_face_scale": face_width * face_height / (width * height),
         "crop_valid": True if strategy == "cropping" else None,
     }
@@ -131,7 +128,7 @@ def evaluate(transformed, detect, aligners, reference, target, historical, thres
             **base, "strategy": strategy, "total_ms": detection_ms,
             "success_normalized": False if threshold is not None else None,
             "crop_valid": False if strategy == "cropping" else None,
-            "success_15px": False if strategy == "padding" and transformed.shape[:2] == (500, 500) else None,
+            "success_15px": None,
         }
         if base["detected"]:
             start = perf_counter()
@@ -140,7 +137,7 @@ def evaluate(transformed, detect, aligners, reference, target, historical, thres
                 elapsed = (perf_counter() - start) * 1000
             except PROCESSING_ERRORS as exc:
                 elapsed = (perf_counter() - start) * 1000
-                row.update(status="error", failure_stage="padding_failure" if strategy == "padding" else "crop_failure",
+                row.update(status="error", failure_stage="crop_failure",
                            error_reason=str(exc))
             else:
                 row.update(score_alignment(
@@ -233,7 +230,7 @@ def run(args):
         root.mkdir(parents=True, exist_ok=True)
         output = Path(mkdtemp(prefix="run-", dir=root))
     cv2.setNumThreads(common["execution"]["threads"])
-    aligners = {"padding": PaddingAligner(PaddingConfig(target)), "cropping": CroppingAligner(CroppingConfig(target))}
+    aligners = {"cropping": CroppingAligner(CroppingConfig(target))}
     with experiment_logging("E1", args.log_level, output / "execution.log" if args.log_file else None) as log:
         with journal(output, identity, resume=bool(args.resume)) as store:
             log.total = identity["expected_rows"]

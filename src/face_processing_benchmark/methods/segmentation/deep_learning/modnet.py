@@ -17,7 +17,7 @@ from numpy.typing import NDArray
 
 from face_processing_benchmark.core.types import PersonSegmentationResult
 
-from ._torch_device import cuda_unavailability_reason
+from ._torch_device import cuda_unavailability_reason, place_model, select_device
 
 
 @dataclass(frozen=True)
@@ -124,12 +124,9 @@ class MODNetSegmenter:
 
         self.config = config
         self.torch = torch
-        cuda_issue = None if config.device == "cpu" else cuda_unavailability_reason(torch)
-        if config.device == "cuda" and cuda_issue is not None:
-            raise RuntimeError(f"CUDA was requested for MODNet. {cuda_issue}")
-        self.cuda_fallback_reason = cuda_issue
-        cuda = config.device != "cpu" and cuda_issue is None
-        self.device = torch.device("cuda" if cuda else "cpu")
+        self.device, self.cuda_fallback_reason = select_device(
+            torch, config.device, "MODNet", cuda_unavailability_reason,
+        )
 
         with config.weights_path.open("rb") as weights:
             self.checkpoint_sha256 = hashlib.file_digest(weights, "sha256").hexdigest()
@@ -155,10 +152,9 @@ class MODNetSegmenter:
             model.load_state_dict(state, strict=True)
         except RuntimeError as exc:
             raise ValueError(f"Incompatible MODNet weights: {exc}") from exc
-        self.model = model.eval().to(self.device)
+        self.model = place_model(model, self.device, torch)
         self.mean = torch.tensor(config.mean, dtype=torch.float32).view(3, 1, 1)
         self.std = torch.tensor(config.std, dtype=torch.float32).view(3, 1, 1)
-        self._synchronize()
         self.load_ms = (perf_counter() - started) * 1000
 
     def _synchronize(self) -> None:

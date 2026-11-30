@@ -167,7 +167,7 @@ Acrescentar `configuration_id`, o identificador da máscara inicial compartilhad
 
 ### 4.1 Objetivo e configuração
 
-Determinar se **centralizar e/ou recortar** uma imagem altera a qualidade e o custo da remoção de fundo. Utilizar **as mesmas 500 imagens P3M-500-NP** e as seis configurações de E2, incluindo GrabCut e MBS com e sem refinamento. A configuração é mantida fixa ao comparar C0, C1 e C2.
+Determinar se **centralizar e/ou recortar** uma imagem altera a qualidade e o custo da remoção de fundo. Utilizar **as mesmas 500 imagens P3M-500-NP** e as seis configurações de E2, incluindo GrabCut e MBS com e sem refinamento. A configuração é mantida fixa ao comparar C0 e C2.
 
 O E3 final usa **YuNet como detector fixo** por decisão do projeto tomada antes da avaliação final. A decisão não pressupõe uma classificação experimental dos detectores no E1. Registrar versão, parâmetros e falhas. Essa escolha evita acrescentar quatro detectores como nova variável fatorial.
 
@@ -176,56 +176,54 @@ O E3 final usa **YuNet como detector fixo** por decisão do projeto tomada antes
 | Código | Condição | Transformação | Observação |
 |---|---|---|---|
 | **C0** | Original | Nenhuma | Baseline; pode reutilizar as saídas de E2 |
-| **C1** | Centralizada, sem recorte deliberado | Translação + preenchimento nas áreas descobertas | A saída pode perder conteúdo nas bordas se mantiver tamanho fixo; medir separadamente |
-| **C2** | Centralizada e recortada | Seleção da maior região válida na proporção definida | Sem preenchimento; registrar redução de área e resolução |
+| **C2** | Centralizada e recortada | Seleção da maior região válida na proporção definida | Registrar redução de área e resolução |
 
-**Parâmetros:** alvo no centro geométrico; manter a proporção de origem para C2, salvo decisão documentada; usar regras fixas de preenchimento e recorte para todas as imagens. Aumentar a tela ou reduzir a imagem para preservar integralmente o conteúdo seria **outra estratégia** e não deve ser misturada a C1 sem ser declarada.
+**Parâmetros.** O alvo é o centro geométrico. C2 usa o maior recorte válido que mantém a proporção de origem e contém a face.
 
 ### 4.3 Volume e reaproveitamento
 
-- Matriz: **500 imagens × 3 condições × 6 configurações = 9.000 linhas**.
+- Matriz: **500 imagens × 2 condições × 6 configurações = 6.000 linhas**.
 - Até **3.000 linhas C0** podem reutilizar as predições E2-S1 de origem verificada.
-- C1 e C2 requerem até **4.000 segmentações de base** e **2.000 refinamentos**, antes de eventuais falhas. Cada refinamento reutiliza a máscara inicial.
+- C2 requer até **2.000 segmentações de base** e **1.000 refinamentos**, antes de eventuais falhas. Cada refinamento reutiliza a máscara inicial.
 
 ### 4.4 Controle da validade das comparações
 
 1. Gerar e salvar as transformações geométricas de cada imagem (`transform_id`, matriz, origem, dimensões, área mantida).
-2. Aplicar a **mesma transformação geométrica** às máscaras de referência, usando interpolação apropriada para alfa.
-3. Identificar **regiões com pixels originais válidos** e **regiões artificiais** para que o padding não contamine a medida principal.
-4. Para comparar C0, C1 e C2 em qualidade, calcular métricas também em uma **região comum correspondente** da imagem de origem. Isso evita atribuir ao recorte uma melhoria causada apenas pela exclusão de áreas difíceis.
-5. Relatar separadamente o desempenho na saída completa de cada condição (representa o uso real) e na região comum (comparação pareada de qualidade).
-6. Registrar imagens em que o detector falha ou a transformação não é viável; não remover casos silenciosamente.
-7. Tratar custo computacional de forma explícita: distinguir **tempo só da segmentação** e **tempo completo de centralização + segmentação**. Comparar resolução e quantidade de pixels processados. O executor E3 mede uma segmentação por condição e configuração em C1 e C2, antes de calcular a qualidade.
+2. Aplicar a **mesma transformação geométrica** às máscaras de referência, usando os mesmos limites inteiros do recorte para alfa.
+3. Para comparar C0 e C2 em qualidade, calcular métricas também em uma **região comum correspondente** da imagem de origem. Isso evita atribuir ao recorte uma melhoria causada apenas pela exclusão de áreas difíceis.
+4. Relatar separadamente o desempenho na saída completa de cada condição (representa o uso real) e na região comum (comparação pareada de qualidade).
+5. Registrar imagens em que o detector falha ou a transformação não é viável; não remover casos silenciosamente.
+6. Tratar custo computacional de forma explícita: distinguir **tempo só da segmentação** e **tempo completo de centralização + segmentação**. Comparar resolução e quantidade de pixels processados. O executor E3 mede uma segmentação por condição e configuração em C2, antes de calcular a qualidade.
 
 ### 4.5 Resultados a armazenar
 
 Uma linha por **imagem × configuração de segmentação × condição**. Campos mínimos:
 
-`image_id`, `method`, `condition`, `detector_used`, `transform_id`, `source_pixels_retained_ratio`, `artificial_pixels_ratio`, `output_width`, `output_height`, `valid_region_pixels`, `iou_full`, `iou_common`, `dice_full`, `dice_common`, `boundary_f1_full`, `boundary_f1_common`, `sad_common`, `mse_common`, `segmentation_ms`, `preprocessing_ms`, `pipeline_ms`, `peak_ram_mb`, `status`, `error_reason`.
+`image_id`, `method`, `condition`, `detector_used`, `transform_id`, `source_pixels_retained_ratio`, `output_width`, `output_height`, `valid_region_pixels`, `iou_full`, `iou_common`, `dice_full`, `dice_common`, `boundary_f1_full`, `boundary_f1_common`, `sad_common`, `mse_common`, `segmentation_ms`, `preprocessing_ms`, `pipeline_ms`, `peak_ram_mb`, `status`, `error_reason`.
 
 ### 4.6 Tabelas a gerar
 
 | ID | Tabela | Linhas / colunas |
 |---|---|---|
-| **T3.1** | Qualidade por método e condição | Método × C0/C1/C2; IoU, Dice, Boundary F1 na região comum |
-| **T3.2** | Mudança de qualidade em relação à original | Método × C1−C0 e C2−C0; diferença média/mediana, IC 95%, imagens que melhoraram/pioraram |
+| **T3.1** | Qualidade por método e condição | Método × C0/C2; IoU, Dice, Boundary F1 na região comum |
+| **T3.2** | Mudança de qualidade em relação à original | Método × C2−C0; diferença média/mediana, IC 95%, imagens que melhoraram/pioraram |
 | **T3.3** | Desempenho por condição | Método × condição; tempo de segmentação, tempo do pipeline, RAM/VRAM |
-| **T3.4** | Efeitos geométricos | Condição; área preservada, pixels artificiais, resoluções e falhas |
+| **T3.4** | Efeitos geométricos | Condição; área preservada, resoluções e falhas |
 | **T3.5** | Resultado nas saídas completas | Método × condição; qualidade calculada sobre a saída de cada cenário, com ressalva sobre domínios de pixels distintos |
 
 ### 4.7 Gráficos a gerar
 
 | ID | Gráfico | Eixos / finalidade |
 |---|---|---|
-| **G3.1** | Barras ou pontos de IoU por condição | X: C0/C1/C2; Y: IoU na região comum; séries por método |
-| **G3.2** | Distribuição das diferenças pareadas | X: método; Y: ΔIoU = condição − C0; separar C1 e C2 |
+| **G3.1** | Barras ou pontos de IoU por condição | X: C0/C2; Y: IoU na região comum; séries por método |
+| **G3.2** | Distribuição das diferenças pareadas | X: método; Y: ΔIoU = condição − C0 |
 | **G3.3** | Diferenças de Boundary F1 | X: método; Y: ΔBoundary F1; mostrar IC 95% |
 | **G3.4** | Variação de SAD/MSE | Comparar ΔSAD e ΔMSE, indicando que redução representa melhoria |
-| **G3.5** | Tempo por condição | X: C0/C1/C2; Y: tempo de segmentação **e**, separadamente, tempo total do pipeline |
+| **G3.5** | Tempo por condição | X: C0/C2; Y: tempo de segmentação **e**, separadamente, tempo total do pipeline |
 | **G3.6** | Qualidade × área preservada | X: fração de área preservada; Y: ΔIoU/ΔBoundary F1; verificar dependência do tamanho do recorte |
-| **G3.7** | Pranchas antes/depois | Para a mesma fotografia: C0, C1, C2, máscaras geradas e referência transformada |
+| **G3.7** | Pranchas antes/depois | Para a mesma fotografia: C0 e C2, máscaras geradas e referência transformada |
 
-A diferença pareada é calculada sobre **a mesma imagem e o mesmo método**. Para métricas maiores-melhores: `Δ = métrica(C1 ou C2) − métrica(C0)`. Para SAD e MSE, Δ negativo indica melhoria. Relatar intervalos de confiança e métodos estatísticos especificados antes de examinar as conclusões finais.
+A diferença pareada é calculada sobre **a mesma imagem e o mesmo método**. Para métricas maiores-melhores: `Δ = métrica(C2) − métrica(C0)`. Para SAD e MSE, Δ negativo indica melhoria. Relatar intervalos de confiança e métodos estatísticos especificados antes de examinar as conclusões finais.
 
 ## 5. Regras gerais de medição e reprodutibilidade
 
@@ -291,7 +289,7 @@ results/
 - [ ] Fixar o procedimento de referência de centro facial aproximado para LFW.
 - [x] Fixar tolerância do Boundary F1 em 0,2% da diagonal original, limitada a 2–10 px.
 - [x] Definir as seis métricas de segmentação, casos degenerados e plano estatístico pareado.
-- [ ] Definir o preenchimento de C1, a regra exata do recorte C2 e o tratamento dos casos inviáveis.
+- [ ] Validar a cobertura do Cropping e registrar os casos geometricamente inviáveis.
 - [ ] Definir como a região comum será mapeada e avaliada nos três cenários de E3.
 - [ ] Confirmar ambiente de execução, checkpoints e hashes de configuração.
 - [ ] Realizar testes preliminares sem usar as métricas finais do P3M-500-NP para ajustar métodos.

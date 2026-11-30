@@ -33,7 +33,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - [x] 2.8. Criar os seis YAMLs experimentais e registrar decisões em aberto com `null` e `TODO`.
 - [x] 2.9. Gerar listas técnicas de 20 imagens LFW e 20 pares PPM-100 com semente 42.
 - [x] 2.10. Fixar a seleção de 1.000 imagens LFW do E1 e registrar os IDs amostrados. **Manifesto local preparado com semente 42.**
-- [ ] 2.11. Resolver os parâmetros restantes antes da avaliação final. **YuNet, Boundary F1, sucesso normalizado do E1, Padding e protocolo de desempenho definidos.** Plano estatístico, métricas, estratificação e seleção visual implementados. Faltam a escolha do raio da trimap e a aprovação do protocolo.
+- [ ] 2.11. Resolver os parâmetros restantes antes da avaliação final. **YuNet, Boundary F1, sucesso normalizado do E1, Cropping e protocolo de desempenho definidos.** Plano estatístico, métricas, estratificação e seleção visual implementados. Faltam a escolha do raio da trimap e a aprovação do protocolo.
 - [x] 2.12. Adequar o `.gitignore` ao layout por dataset.
 - [ ] 2.13. Confirmar quais metadados podem ser versionados.
 
@@ -47,7 +47,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - [x] 3.1. Criar o repositório e configurar o ambiente Python. **Concluído.**
 - [x] 3.2. Implementar ou integrar os detectores faciais clássicos. **Viola-Jones e HOG + SVM testados.**
 - [x] 3.3. Implementar ou integrar os detectores faciais baseados em aprendizado profundo. **YuNet e SCRFD testados.**
-- [x] 3.4. Implementar os métodos de centralização e recorte. **Padding e Cropping testados.**
+- [x] 3.4. Implementar os métodos de centralização e recorte. **Cropping testado.**
 - [ ] 3.5. Implementar os métodos clássicos de segmentação de pessoas.
   - [x] GrabCut **testado**.
   - [ ] Minimum Barrier Saliency (MBS). **Implementado, com validação experimental pendente.**
@@ -76,7 +76,7 @@ Desenvolver uma avaliação experimental independente de métodos clássicos e m
 - [ ] 4.2. Consolidar as métricas pós-centralização do E1. **YuNet fixado para o E3 por decisão metodológica anterior à execução final.**
 - [ ] 4.3. Validar tecnicamente E2 e E3 com PPM-100 e congelar os parâmetros da avaliação final.
 - [ ] 4.4. Executar E2 com os quatro métodos nas imagens originais do P3M-500-NP.
-- [ ] 4.5. Executar E3 nas mesmas imagens do P3M-500-NP, com comparação pareada de C0, C1 e C2.
+- [ ] 4.5. Executar E3 nas mesmas imagens do P3M-500-NP, com comparação pareada de C0 e C2.
 - [ ] 4.6. Coletar as medições de desempenho previstas em E1, E2 e E3.
 - [ ] 4.7. Verificar a elegibilidade para reutilizar C0 de E2 em E3.
 - [ ] 4.8. Consolidar e validar os resultados obtidos, registrando falhas e configurações.

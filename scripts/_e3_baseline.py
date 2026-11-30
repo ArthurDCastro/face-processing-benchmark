@@ -27,8 +27,20 @@ class Baseline:
         if "modnet_source_sha256" in identity:
             keys += ("modnet_source_sha256",)
         for key in keys:
-            if fingerprint(self.config.get(key)) != fingerprint(identity.get(key)):
-                raise BaselineMismatch(f"E2 baseline differs in {key}; run E2 with --retain-c0-alpha")
+            saved, current = self.config.get(key), identity.get(key)
+            if (key == "environment" and isinstance(saved, dict) and isinstance(current, dict)
+                    and saved.get("c0_source_sha256") and current.get("c0_source_sha256")):
+                saved = {field: value for field, value in saved.items() if field != "source_sha256"}
+                current = {field: value for field, value in current.items() if field != "source_sha256"}
+            if fingerprint(saved) == fingerprint(current):
+                continue
+            if key == "environment" and isinstance(saved, dict) and isinstance(current, dict):
+                fields = sorted(field for field in saved.keys() | current.keys()
+                                if fingerprint(saved.get(field)) != fingerprint(current.get(field)))
+                key = f"environment ({', '.join(fields)})"
+            raise BaselineMismatch(
+                f"E2 baseline differs in {key}; use compatible E2 results with retained alpha"
+            )
         files = self.config["output_files"]
         if boundary_identity(self.config) != boundary_identity(identity):
             raise BaselineMismatch("E2 boundary policy differs")

@@ -47,7 +47,6 @@ O critério principal usa \(\tau=0{,}0212\), calculado na diagonal da saída. É
 - **Taxa de detecção (%):** fração de entradas em que há uma face detectada; serve para explicar falhas, não para definir sozinha o melhor centralizador.
 - **Taxa de saída válida (%):** fração de entradas que produzem imagem geometricamente válida, sem região vazia indevida ou dimensões inválidas.
 - **Área original preservada (%):** fração da imagem original efetivamente mantida na saída, medida com mapeamento geométrico.
-- **Área de preenchimento (%):** fração de pixels da saída sem correspondência com a imagem original; relevante para centralização com padding.
 - **Escala relativa da face:** tamanho do rosto em relação à saída, para identificar enquadramentos não comparáveis.
 
 Falhas de detecção, centralização ou recorte são **insucesso** nas taxas sobre todas as entradas. As distribuições dos erros podem ser apresentadas apenas para saídas válidas, desde que a quantidade de falhas seja informada explicitamente.
@@ -73,7 +72,7 @@ IoU = \frac{|P\cap G|}{|P\cup G|}, \qquad Dice = \frac{2|P\cap G|}{|P|+|G|}
 \(P\) é a máscara prevista binária e \(G\), a máscara de referência binária. Máscaras alfa serão binarizadas **com o mesmo limiar fixado previamente**, inclusive para métodos que produzem saídas contínuas. O Boundary F1 exige explicitar a tolerância (em pixels ou normalizada pela diagonal) e a regra de correspondência entre bordas.
 
 A tolerância definitiva é `min(10, max(2, 0.002 * hypot(largura, altura)))`
-em pixels, com dimensões da foto original. No E3, C0, C1 e C2 usam o mesmo
+em pixels, com dimensões da foto original. No E3, C0 e C2 usam o mesmo
 valor nas regiões completa e comum. O contorno interno e a correspondência
 euclidiana por vizinho mais próximo nas duas direções seguem a definição
 existente. A tolerância é a mesma para todas as configurações e independe
@@ -133,10 +132,9 @@ Medir a latência de ponta a ponta e o pico de memória por configuração. Sepa
 | Código | Entrada fornecida ao segmentador |
 |---|---|
 | C0 | Original, sem centralização ou recorte |
-| C1 | Centralizada por deslocamento, sem recorte, com preenchimento nas áreas expostas |
-| C2 | Centralizada com recorte, sem preenchimento |
+| C2 | Centralizada por recorte |
 
-As transformações de C1 e C2 devem ter **parâmetros e origem documentados**. Usar a mesma transformação geométrica em cada método de segmentação; não adaptar a centralização individualmente para favorecer segmentadores. Se o detector não conseguir centralizar uma imagem, registrar a falha e aplicar o protocolo de exclusão previamente definido para a comparação pareada, reportando o número de amostras excluídas.
+A transformação de C2 deve ter **parâmetros e origem documentados**. Usar a mesma transformação geométrica em cada método de segmentação; não adaptar a centralização individualmente para favorecer segmentadores. Se o detector não conseguir centralizar uma imagem, registrar a falha e aplicar o protocolo de exclusão previamente definido para a comparação pareada, reportando o número de amostras excluídas.
 
 ### Métricas
 
@@ -145,7 +143,7 @@ Reutilizar integralmente as métricas de qualidade do **Experimento 2** (IoU, Di
 O resultado central será a **diferença pareada por imagem e método**:
 
 \[
-\Delta M_{C1}=M(C1)-M(C0), \qquad \Delta M_{C2}=M(C2)-M(C0)
+\Delta M_{C2}=M(C2)-M(C0)
 \]
 
 Para IoU/Dice/Boundary F1, diferença positiva indica melhoria. Para SAD/MSE/MAE, diferença negativa indica melhoria.
@@ -159,11 +157,10 @@ Reportar:
 
 ### Controle contra conclusões enganosas
 
-1. **Máscara de referência transformada:** aplicar à máscara alfa de referência exatamente a transformação geométrica da imagem correspondente, com interpolação e convenções registradas.
-2. **Região comparável:** além do resultado na saída inteira, calcular uma análise controlada na **região original preservada comum às condições**, após reprojetar máscaras para coordenadas comparáveis, evitando que o recorte pareça melhorar só por remover áreas difíceis.
-3. **Padding:** distinguir área de imagem original de área preenchida; avaliar o preenchimento separadamente ou excluir sua região das métricas controladas, segundo regra predefinida.
-4. **Resolução:** relatar o número de pixels processados, pois a redução de tempo em C2 pode resultar simplesmente de uma imagem menor. Se houver redimensionamento obrigatório por modelo, registrar as dimensões efetivas da inferência.
-5. **Seleção de amostras:** usar o mesmo subconjunto de imagens para diferenças pareadas e divulgar a cobertura de cada condição.
+1. **Máscara de referência transformada:** aplicar à máscara alfa de referência exatamente a transformação geométrica da imagem correspondente, com os mesmos limites inteiros.
+2. **Região comparável:** além do resultado na saída inteira, calcular uma análise controlada na **região original preservada comum às condições**, usando os limites do recorte nas coordenadas da foto original, evitando que o recorte pareça melhorar só por remover áreas difíceis.
+3. **Resolução:** relatar o número de pixels processados, pois a redução de tempo em C2 pode resultar simplesmente de uma imagem menor. Se houver redimensionamento obrigatório por modelo, registrar as dimensões efetivas da inferência.
+4. **Seleção de amostras:** usar o mesmo subconjunto de imagens para diferenças pareadas e divulgar a cobertura de cada condição.
 
 ## Desempenho computacional — aplicável aos três experimentos
 
@@ -190,7 +187,6 @@ Fixar hardware, versões, dispositivo (CPU/GPU), número de threads, resolução
 - Limiar de centralização correta e seu critério normalizado.
 - Limiar de binarização das máscaras alfa.
 
-- Estratégia de preenchimento e parâmetros do recorte.
 - Regras de inicialização do GrabCut, conversão do mapa de saliência do MBS e geração de trimaps morfológicas para o Closed-Form Matting.
 - Política de falhas e denominadores das métricas.
 - Resolução de entrada, tratamento de máscaras e configurações dos modelos.
@@ -214,7 +210,7 @@ comparações do experimento. Um sorteio sem linhas válidas para uma
 estimativa não define uma média. O JSON registra a quantidade de
 sorteios válidos para cada IC. A unidade de reamostragem é a foto original. No E1, todas as
 transformações da mesma foto entram juntas. No E2, o pareamento une
-configurações pelo identificador da foto. No E3, C1 e C2 são comparados
+configurações pelo identificador da foto. No E3, C2 é comparado
 com C0 dentro da mesma configuração, na região comum e na imagem
 completa quando disponíveis. Os deltas usam direita menos esquerda. O
 indicador principal é o erro normalizado no E1, IoU no E2 e IoU na região

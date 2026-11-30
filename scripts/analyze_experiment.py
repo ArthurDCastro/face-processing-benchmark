@@ -70,6 +70,10 @@ def analyze(rows, experiment, strata=(), visual_metric=None, *, performance=Fals
     grouped = defaultdict(list)
     failures = []
     for row in rows:
+        if experiment == "e3" and row["condition"] not in ("C0", "C2"):
+            raise ValueError("E3 analysis requires a run with only the original and cropped conditions")
+        if experiment == "e1" and row["strategy"] != "cropping":
+            continue
         if experiment == "e2":
             row = dict(row, refined=row["configuration_id"].endswith("_closed_form_matting"))
         grouped[tuple(row[field] for field in (*configurations, *strata))].append(row)

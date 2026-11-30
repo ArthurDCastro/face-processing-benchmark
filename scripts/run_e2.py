@@ -7,6 +7,7 @@ import hashlib
 import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import mkdtemp
@@ -181,8 +182,17 @@ def error_record(config: Configuration, stage: str, error: str) -> dict:
 
 def image_records(
     samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
-    refiner_error, threshold, tolerance, log, performance, done, retain_dir=None, *, overall_offset=0, overall_total=None, combined=False,
+    refiner_error, threshold, tolerance, log, performance, done, retain_dir=None, *, overall_offset=0, overall_total=None, combined=False, overhead=None,
 ):
+    @contextmanager
+    def measure(stage):
+        started = perf_counter()
+        try:
+            yield
+        finally:
+            if overhead is not None:
+                overhead[stage] += (perf_counter() - started) * 1000
+
     total = len(samples)
     repetitions = performance["repetitions"] if performance else 1
     warmups = performance["warmups"] if performance else 0
@@ -204,8 +214,9 @@ def image_records(
         if failure is None:
             log.processing(tasks[initial.identifier])
             try:
-                source = raw_file(dataset_root, dataset, relative_image)
-                image = read_rgb(source)
+                with measure("image_read_ms"):
+                    source = raw_file(dataset_root, dataset, relative_image)
+                    image = read_rgb(source)
                 identity.update(image_width=image.shape[1], image_height=image.shape[0])
                 if tolerance is not None:
                     identity["boundary_tolerance_px"] = boundary_tolerance_px(
@@ -252,7 +263,7 @@ def image_records(
         def capture(record, mask):
             captured[record["configuration_id"]] = mask
 
-        def evaluate(*, warmup=False, collect=False):
+        def evaluate(*, collect=False):
             return list(evaluate_image(
                 image, load_reference if performance is None else None,
                 segmenter=segmenter, configurations=configurations, refiner=refiner,
@@ -261,17 +272,19 @@ def image_records(
                 before_refinement=(lambda cfg: log.processing(tasks[cfg.identifier]))
                 if performance is None and not initial.refined else None,
                 on_prediction=capture if collect else retain if retain_dir is not None and not combined else None,
+                measure_evaluation=measure,
             ))
 
         if warmups:
             log.logger.info("%s | WARMUP | %d runs", tasks[initial.identifier], warmups)
-            for _ in range(warmups):
-                for row in evaluate(warmup=True):
-                    if row["status"] == "error":
-                        log.logger.warning(
-                            "%s | WARMUP ERROR | %s: %s", tasks[row["configuration_id"]],
-                            row.get("failure_stage"), row.get("error_reason"),
-                        )
+            with measure("warmup_ms"):
+                for _ in range(warmups):
+                    for row in evaluate():
+                        if row["status"] == "error":
+                            log.logger.warning(
+                                "%s | WARMUP ERROR | %s: %s", tasks[row["configuration_id"]],
+                                row.get("failure_stage"), row.get("error_reason"),
+                            )
             warmups = 0
         measured = []
         for rep in pending:
@@ -287,6 +300,7 @@ def image_records(
             quality_rows = score_predictions(
                 predictions, load_reference, image.shape[:2], threshold, identity.get("boundary_tolerance_px"),
                 on_prediction=retain if retain_dir is not None else None,
+                measure_evaluation=measure,
             )
             for row, quality in zip(first, quality_rows, strict=True):
                 row["quality"] = {
@@ -492,6 +506,9 @@ def execute(
         if name == "modnet":
             identity["modnet_source_sha256"] = modnet_source_identity(path)
 
+    if grouped.keys() & {"modnet", "birefnet_portrait"}:
+        log.logger.info("GPU environment | NVIDIA=%s | CUDA_VISIBLE_DEVICES=%s",
+                        identity["environment"].get("nvidia"), identity["environment"].get("cuda_visible_devices"))
     with journal(output, identity, resume=resume) as store:
         if not resume:
             write_json(output / common["outputs"]["effective_config"], identity)
@@ -572,13 +589,18 @@ def runtime_signature(parameters, checkpoint_id, segmenter):
         gpu = {
             "name": torch.cuda.get_device_name(segmenter.device),
             "capability": torch.cuda.get_device_capability(segmenter.device),
-            "runtime": torch.version.cuda,
+            "torch_build_cuda": torch.version.cuda,
+            "logical_index": torch.cuda.current_device() if segmenter.device.index is None else segmenter.device.index,
+            "architectures": torch.cuda.get_arch_list(),
+            "cudnn_version": torch.backends.cudnn.version(),
         }
     return {
         "parameters": parameters, "checkpoint_id": checkpoint_id,
         "checkpoint_sha256": getattr(segmenter, "checkpoint_sha256", None),
         "device": device, "gpu": gpu,
+        "cuda_fallback_reason": getattr(segmenter, "cuda_fallback_reason", None),
         "pytorch_version": getattr(getattr(segmenter, "torch", None), "__version__", None),
+        "torch_build_cuda": getattr(getattr(getattr(segmenter, "torch", None), "version", None), "cuda", None),
         "opencv_threads": cv2.getNumThreads(),
         "pytorch_threads": segmenter.torch.get_num_threads() if hasattr(segmenter, "torch") else None,
     }
@@ -615,6 +637,9 @@ def run_method(
     load_ms = (perf_counter() - started) * 1000
     device, checkpoint = signature["device"], signature["checkpoint_sha256"]
     log.loaded(METHOD_NAMES[name], load_ms, error=load_error, device=device, fallback=fallback)
+    if signature["pytorch_version"]:
+        log.logger.info("%s | PyTorch %s | CUDA build=%s | GPU=%s", METHOD_NAMES[name],
+                        signature["pytorch_version"], signature["torch_build_cuda"], signature["gpu"])
     previous = store.get(f"method:{name}")
     if done and fingerprint(previous["signature"]) != fingerprint(signature):
         raise ValueError(f"Cannot resume {name}: runtime, parameters or checkpoint changed")
@@ -641,10 +666,11 @@ def run_method(
     totals = {}
     model_started = perf_counter()
     processed = set()
+    overhead = Counter()
     for rep, rows, tasks in image_records(
         samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
         refiner_error, threshold, tolerance, log, performance, done, retain_dir=retain_dir,
-        overall_offset=overall_offset, overall_total=overall_total, combined=combined,
+        overall_offset=overall_offset, overall_total=overall_total, combined=combined, overhead=overhead,
     ):
         for row in rows:
             config_id = row["configuration_id"]
@@ -660,6 +686,7 @@ def run_method(
             )
             if quiet:
                 row["repetition"] = rep
+        write_started = perf_counter()
         if combined:
             batch.append((rep, rows))
             if rep == performance["repetitions"]:
@@ -667,6 +694,7 @@ def run_method(
                 batch.clear()
         else:
             store.save(name, rows[0]["image_id"], rep, rows)
+        overhead["journal_ms"] += (perf_counter() - write_started) * 1000
         processed.add(rows[0]["image_id"])
         for row in rows:
             quality = row.get("quality", {})
@@ -691,6 +719,10 @@ def run_method(
             totals.clear()
         log.active = None
     loads[-1]["block_memory"] = processing_memory(segmenter)
+    loads[-1]["operational_ms"] = dict(overhead)
+    if overhead:
+        log.logger.info("%s | Operational time (ms) | %s", METHOD_NAMES[name],
+                        " | ".join(f"{stage}={elapsed:.0f}" for stage, elapsed in overhead.items()))
     store.set(f"method:{name}", {"signature": signature, "loads": loads})
     log.model_finished(METHOD_NAMES[name], perf_counter() - model_started, len(processed))
 

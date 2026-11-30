@@ -26,7 +26,7 @@ import yaml
 from _benchmark_threads import THREAD_VARIABLES, configure_torch_cpu
 from _e3_pipeline import preparation_process, prepared_window, receive
 from _e3_prepared import PreparedImages
-from _e3_profile import PaddingCache, Timings, native_libraries, resources
+from _e3_profile import Timings, native_libraries, resources
 from _run_manifest import METRIC_VERSION, record_stage
 from _e2_environment import environment, input_identity
 from _e2_results import fingerprint, journal, new_run_dir, sha256, write_csv, write_json
@@ -60,7 +60,6 @@ from face_processing_benchmark.evaluation.e3_geometry import (
 from face_processing_benchmark.evaluation.segmentation_metrics import boundary_tolerance_px
 from face_processing_benchmark.evaluation.run_logging import LEVELS, Task, experiment_logging
 from face_processing_benchmark.methods.alignment.cropping import CroppingAligner, CroppingConfig
-from face_processing_benchmark.methods.alignment.padding import PaddingAligner, PaddingConfig
 
 DEFAULT_CONFIG = ROOT / "configs/experiments/e3_preprocessing_effect.yaml"
 DEFAULT_DETECTOR = "yunet"
@@ -69,7 +68,7 @@ FIELDS = tuple(field for field in E2_FIELDS if field not in METRICS) + (
     "detector_used", "detection_status", "detection_ms", "alignment_ms", "preprocessing_ms",
     "segmentation_ms", "pipeline_ms", "transform_id", "output_width", "output_height",
     "processed_pixels", "valid_region_pixels", "common_region_pixels", "common_region_status", "common_region_reason", "common_bounds",
-    "source_pixels_retained_ratio", "source_pixels_lost_ratio", "artificial_pixels_ratio", "c0_source", "alpha_path", "alpha_sha256",
+    "source_pixels_retained_ratio", "source_pixels_lost_ratio", "c0_source", "alpha_path", "alpha_sha256",
     *(f"{metric}_{scope}" for scope in ("full", "common") for metric in METRICS),
 )
 TRANSFORM_FIELDS = (
@@ -121,24 +120,10 @@ def identify_transforms(image_id, geometry):
             shape["transform_id"] = fingerprint((image_id, condition, shape["matrix"], shape["output_size"]))
 
 
-def cached_image(image_id, image, store, detector, aligners, log, task, timings=None):
-    key = f"geometry:{image_id}"
-    geometry = store.get(key)
-    if geometry is not None:
-        if image.shape[:2][::-1] != tuple(geometry["source_size"]):
-            raise ValueError("Source dimensions changed after geometry preparation")
-        return geometry, {"C0": image}
-    log.processing(task)
-    geometry, aligned = prepare_geometry(image, detector(), aligners, timings=timings)
-    identify_transforms(image_id, geometry)
-    store.set(key, geometry)
-    return geometry, aligned
-
-
 def condition_records(
-    image_id, image, reference_path, geometry, aligned, aligners, configs,
+    image_id, image, reference_path, geometry, aligned, configs,
     segmenter, model_error, refiner, refiner_error, identity, log, tasks, baseline,
-    image_path, padding_cache=None, padding_key=None, profile=None, prepared=None, photo=None,
+    image_path, profile, prepared, photo,
 ):
     threshold = identity["threshold"]
     tolerance = boundary_tolerance_px(*geometry["source_size"], **identity["boundary_policy"])
@@ -176,12 +161,6 @@ def condition_records(
             log.processing(tasks[condition, configs[0].identifier])
         result_rows = None
         output = aligned.pop(condition, None)
-        if condition == "C1" and output is None and padding_cache is not None:
-            restore_args = (padding_key, image, shape)
-            output = (padding_cache.restore(*restore_args) if timings is None else
-                      timings.call("padding_cache_lookup_ms", padding_cache.restore, *restore_args))
-            if timings is not None:
-                timings.values["padding_cache_hit"] = output is not None
         if condition == "C0" and baseline is None:
             result_rows = [{
                 "configuration_id": cfg.identifier, "output_semantics": cfg.semantics,
@@ -192,25 +171,10 @@ def condition_records(
             result_rows = [error_record(cfg, shape["stage"], shape["error"]) for cfg in configs]
         elif model_error is not None and condition != "C0":
             result_rows = [error_record(cfg, "model_load", model_error) for cfg in configs]
-        elif output is None and prepared is not None:
+        elif output is None:
             args = (image_id, condition, geometry)
             output = (prepared.read(*args) if timings is None else
                       timings.call("prepared_read_ms", prepared.read, *args))
-        elif output is None:
-            try:
-                align = aligners[condition].align
-                box = tuple(detection["box"])
-                result = (align(image, box) if timings is None else
-                          timings.call("render_replay_ms", align, image, box))
-                if result.matrix.tolist() != shape["matrix"] or list(result.image.shape[:2][::-1]) != shape["output_size"]:
-                    raise ValueError("Replayed geometry differs from journal")
-                output = result.image
-                del result
-            except PROCESSING_ERRORS as exc:
-                result_rows = [error_record(cfg, "alignment_replay", str(exc)) for cfg in configs]
-
-        if condition == "C1" and padding_cache is not None:
-            padding_cache.retain(padding_key, output, shape)
 
         def transformed_reference():
             original = reference()
@@ -277,7 +241,6 @@ def condition_records(
                 ),
                 source_pixels_lost_ratio=(1 - area(shape.get("source_bounds")) / (source_width * source_height)
                                           if processed else None),
-                artificial_pixels_ratio=1 - valid / processed if processed else None,
             )
         if timings is not None:
             timings.values["condition_wall_ms"] = (perf_counter() - condition_started) * 1000
@@ -346,7 +309,7 @@ def export(output, store, identity):
 
     write_csv(output / "transformations.csv", TRANSFORM_FIELDS, transforms())
     write_json(output / "summary.json", {
-        "expected_rows": len(identity["image_ids"]) * len(identity["configurations"]) * 3,
+        "expected_rows": len(identity["image_ids"]) * len(identity["configurations"]) * len(CONDITIONS),
         "recorded_rows": len(rows),
         "counts": [{"condition": c, "configuration_id": cfg, "status": status, "count": count}
                    for (c, cfg, status), count in sorted(counts.items())],
@@ -366,7 +329,7 @@ def export(output, store, identity):
 
 def export_profile(output, rows, store, export_ms):
     fields = ("image_id", "method", "stages_ms", "journal_write_ms", "resources_before",
-              "resources_after", "padding_cache_bytes")
+              "resources_after")
     entries = []
     for row in rows:
         profile = row.get("_profile")
@@ -451,22 +414,17 @@ def run(args):
     if selection not in ("fixed", "provisional", "selected_by_e1") or (selection == "selected_by_e1" and not evidence):
         raise ValueError("Record the E1 evidence before marking a detector as selected by E1")
     if (
-        experiment["conditions"]["C1"]["canvas_policy"] != "fixed_source_size"
-        or experiment["conditions"]["C1"]["padding_rule"] != "existing_enlarged_blurred_rgb"
+        tuple(experiment["conditions"]) != CONDITIONS
         or experiment["conditions"]["C2"]["crop_rule"]
         != "largest_centered_source_aspect_ratio_containing_face"
-        or experiment["reference_geometry"]["alpha_interpolation"] != "bilinear_padding_exact_crop"
-        or experiment["reference_geometry"]["artificial_pixel_reference_policy"]
-        != "zero_for_full_output_excluded_from_common"
-        or experiment["evaluation"]["common_region_mapping"]
-        != "source_intersection_with_full_bilinear_support"
+        or experiment["reference_geometry"]["alpha_interpolation"] != "exact_crop"
+        or experiment["evaluation"]["common_region_mapping"] != "crop_bounds_in_source"
         or experiment["evaluation"]["paired_failure_policy"]
         != "retain_all_rows_require_valid_pair_and_nonempty_common_region"
     ):
         raise ValueError("Unsupported configured E3 geometry or evaluation policy")
     target = tuple(preprocessing["target_center_fraction_xy"])
     aligners = {
-        "C1": PaddingAligner(PaddingConfig(target, **preprocessing["padding_parameters"])),
         "C2": CroppingAligner(CroppingConfig(target)),
     }
     threshold = common["policies"]["segmentation"]["binary_threshold"]
@@ -477,13 +435,7 @@ def run(args):
     queue_size = getattr(args, "queue_size", 10)
     if not 1 <= queue_size <= 10:
         raise ValueError("--queue-size must be between 1 and 10")
-    block_size = len(samples) if args.block_size is None else args.block_size
-    if block_size < 1:
-        raise ValueError("Block size must be positive")
     profile_enabled = getattr(args, "profile", False)
-    cache_mib = getattr(args, "padding_cache_mib", None)
-    if cache_mib is not None and cache_mib < 0:
-        raise ValueError("--padding-cache-mib must be nonnegative")
     configs = {cfg.identifier: asdict(cfg) for group in groups.values() for cfg in group}
     identity = {
         "schema_version": 1, "experiment_id": "e3_preprocessing_effect", "mode": args.mode,
@@ -491,8 +443,8 @@ def run(args):
         "image_ids": [s[0] for s in samples], "input_metadata_sha256": input_identity(samples, dataset_root, dataset),
         "threshold": threshold, "boundary_policy": tolerance, "metric_version": METRIC_VERSION,
         "environment": environment(ROOT),
-        "methods": list(groups), "configurations": configs, "block_size": block_size,
-        "profile": profile_enabled, "padding_cache_mib": cache_mib, "queue_size": queue_size,
+        "methods": list(groups), "configurations": configs,
+        "profile": profile_enabled, "queue_size": queue_size,
         "detector": {
             "method_id": detector_id, "selection_status": selection, "e1_evidence": evidence,
             "selection_basis": detector_settings.get("selection_basis") if selection == "fixed" else None,
@@ -520,6 +472,9 @@ def run(args):
     cv2.setNumThreads(common["execution"]["threads"])
     with experiment_logging("E3", args.log_level, output / "execution.log" if args.log_file else None) as log:
         log.logger.info("Run directory: %s | Detector: %s (%s)", output, detector_id, selection)
+        if groups.keys() & {"modnet", "birefnet_portrait"}:
+            log.logger.info("GPU environment | NVIDIA=%s | CUDA_VISIBLE_DEVICES=%s",
+                            identity["environment"].get("nvidia"), identity["environment"].get("cuda_visible_devices"))
         baseline = Baseline(args.e2_run, identity) if args.e2_run else None
         if baseline is not None:
             failed = baseline.preflight(identity["image_ids"], configs)
@@ -532,7 +487,7 @@ def run(args):
         if baseline is not None and baseline.config["scenario"] == "E2-S3":
             cv2.setNumThreads(baseline.config["performance"]["threads"])
         if baseline is None:
-            log.logger.warning("C1/C2 only: C0 and paired deltas unavailable. Pass --e2-run with E2 retained alpha.")
+            log.logger.warning("C2 only: C0 and paired deltas unavailable. Pass --e2-run with E2 retained alpha.")
         runtime_resources = resources()
         log.logger.info("CPU threads | OpenCV=%d | native limits=%s | OS threads=%s | PID=%d",
                         cv2.getNumThreads(), {key: os.environ.get(key) for key in THREAD_VARIABLES},
@@ -542,42 +497,19 @@ def run(args):
         with journal(output, identity, resume=bool(args.resume)) as store:
             if profile_enabled and store.get("profile_start") is None:
                 store.set("profile_start", resources())
-            log.start(len(samples), len(configs) * 3)
+            log.start(len(samples), len(configs) * len(CONDITIONS))
             if selection == "provisional":
                 log.logger.warning("The fixed E3 detector is provisional")
             done = {method: store.done(method) for method in groups}
-            log.completed = sum(len(done[m]) * len(groups[m]) * 3 for m in groups)
+            log.completed = sum(len(done[m]) * len(groups[m]) * len(CONDITIONS) for m in groups)
             log.failures = sum(row["status"] == "error" for batch in store.batches() for row in batch)
             write_json(output / "config.json", identity)
 
-            @cache
-            def detector():
-                try:
-                    options = {"threads": 1} if detector_id == "scrfd" else {}
-                    loaded, signature, elapsed = load_detector(detector_id, paths["methods"], log, **options)
-                    if options:
-                        log.logger.info("ONNX Runtime CPU threads | intra-op=1 | inter-op=1 | sequential")
-                    detect = loaded.detect
-                except PROCESSING_ERRORS as exc:
-                    error = str(exc)
-                    log.loaded(f"Detector {detector_id}", 0, error=error)
-                    signature, elapsed = {"error": error}, None
-
-                    def detect(_image):
-                        raise RuntimeError(error)
-
-                previous = store.get("detector")
-                if previous and fingerprint(previous) != fingerprint(signature):
-                    raise ValueError("Cannot resume: detector parameters, checkpoint or availability changed")
-                store.set("detector", signature)
-                store.set("detector_load_ms", elapsed)
-                return detect
-
             try:
-                process_blocks(
+                process_images(
                     args, log, store, identity, samples, dataset_root, paths["methods"],
-                    registry, common["seed"], groups, done, aligners, detector, baseline,
-                    PreparedImages(output / "prepared_rgb") if cache_mib is None else None,
+                    registry, common["seed"], groups, done, aligners, baseline,
+                    PreparedImages(output / "prepared_rgb"),
                 )
             finally:
                 failures = export(output, store, identity)
@@ -620,6 +552,9 @@ def load_engine(name, configs, registry, methods_path, seed, baseline, refiner_p
     if baseline is not None and model_error is None:
         baseline.check_method(name, signature, configs, refiner_parameters,
                               check_refiner=refiner_error is None)
+    if signature["pytorch_version"]:
+        log.logger.info("%s | PyTorch %s | CUDA build=%s | GPU=%s", METHOD_NAMES[name],
+                        signature["pytorch_version"], signature["torch_build_cuda"], signature["gpu"])
     previous = store.get(f"method:{name}")
     if previous and fingerprint(previous["signature"]) != fingerprint(signature):
         raise ValueError(f"Cannot continue: runtime, parameters or checkpoint changed for {name}")
@@ -640,8 +575,8 @@ def load_engine(name, configs, registry, methods_path, seed, baseline, refiner_p
 
 
 def run_photo_method(index, sample, overall, sample_count, name, configs, segmenter, model_error,
-                     signature, dataset_root, identity, store, detector, aligners, refiner,
-                     refiner_error, log, baseline, padding_cache=None, prepared=None,
+                     signature, dataset_root, identity, store, refiner,
+                     refiner_error, log, baseline, prepared,
                      prepare_error=None, photo=None):
     image_id, relative_image, relative_reference = sample
     dataset = identity["dataset"]
@@ -671,25 +606,19 @@ def run_photo_method(index, sample, overall, sample_count, name, configs, segmen
         rows = [dict(error_record(cfg, "image_read", str(exc)), condition=condition)
                 for condition in CONDITIONS for cfg in configs]
     else:
-        geometry, aligned = cached_image(
-            image_id, image, store, detector, aligners, log,
-            Task(index, sample_count, image_id, Path(relative_image).name,
-                 f"Detector {identity['detector']['method_id']}", "C1/C2", overall=overall),
-            None if timings is None else timings["image"],
-        )
-        padding_key = None
-        if padding_cache is not None:
-            info = source.stat()
-            padding_key = (image_id, source, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        geometry = store.get(f"geometry:{image_id}")
+        if image.shape[:2][::-1] != tuple(geometry["source_size"]):
+            raise ValueError("Source dimensions changed after geometry preparation")
+        aligned = {"C0": image}
 
         @cache
         def reference_path():
             return raw_file(dataset_root, dataset, relative_reference)
 
         rows = list(condition_records(
-            image_id, image, reference_path, geometry, aligned, aligners, configs,
+            image_id, image, reference_path, geometry, aligned, configs,
             segmenter, model_error, refiner, refiner_error, identity, log, tasks, baseline,
-            source, padding_cache, padding_key, timings, prepared, photo,
+            source, timings, prepared, photo,
         ))
         del image, aligned
     for row in rows:
@@ -716,7 +645,6 @@ def run_photo_method(index, sample, overall, sample_count, name, configs, segmen
         rows[0]["_profile"] = {
             "stages_ms": {key: timer.values for key, timer in timings.items()},
             "resources_before": before, "resources_after": resources(),
-            "padding_cache_bytes": padding_cache.used_bytes if padding_cache else 0,
         }
         write_started = perf_counter()
     store.save(name, image_id, 1, rows)
@@ -851,7 +779,7 @@ def process_queue(log, store, identity, samples, dataset_root, methods_path, reg
                 run_photo_method(
                     index, sample, ((index - 1) * len(groups) + offset, len(samples) * len(groups)),
                     len(samples), name, configs, segmenter, model_error, method_signature,
-                    dataset_root, identity, store, None, aligners, refiner, refiner_error, log,
+                    dataset_root, identity, store, refiner, refiner_error, log,
                     baseline, prepared=prepared, prepare_error=prepare_error, photo=photo,
                 )
                 memory = processing_memory(segmenter)
@@ -867,9 +795,9 @@ def process_queue(log, store, identity, samples, dataset_root, methods_path, reg
         log.model_finished(METHOD_NAMES[name], times[name], counts[name])
 
 
-def process_blocks(
+def process_images(
     args, log, store, identity, samples, dataset_root, methods_path, registry, seed,
-    groups, done, aligners, detector, baseline, prepared=None,
+    groups, done, aligners, baseline, prepared=None,
 ):
     from types import SimpleNamespace
 
@@ -892,50 +820,9 @@ def process_blocks(
             numba.set_num_threads(1)
             log.logger.info("Numba CPU threads | active limit=%d", numba.get_num_threads())
 
-    if prepared is not None:
-        process_queue(log, store, identity, samples, dataset_root, methods_path, registry, seed,
-                      groups, done, aligners, baseline, prepared, refiner, refiner_error,
-                      refiner_parameters)
-        return
-
-    size = identity["block_size"]
-    model_times = Counter()
-    model_images = Counter()
-    last_pending = {
-        name: max((i for i, sample in enumerate(samples, 1) if (sample[0], 1) not in done[name]), default=0)
-        for name in groups
-    }
-    for start in range(0, len(samples), size):
-        block = list(enumerate(samples[start:start + size], start + 1))
-        padding_cache = PaddingCache(identity["padding_cache_mib"] * 1024**2) if identity["padding_cache_mib"] else None
-        for model_index, (name, configs) in enumerate(groups.items()):
-            selected = [(index, sample) for index, sample in block if (sample[0], 1) not in done[name]]
-            if not selected:
-                continue
-            segmenter, model_error, signature, loads = load_engine(
-                name, configs, registry, methods_path, seed, baseline, refiner_parameters,
-                refiner_error, log, store, identity,
-            )
-            model_started = perf_counter()
-            for index, (image_id, relative_image, relative_reference) in selected:
-                overall = (
-                    start * len(groups) + model_index * len(block) + index - start,
-                    len(samples) * len(groups),
-                )
-                run_photo_method(
-                    index, (image_id, relative_image, relative_reference), overall, len(samples),
-                    name, configs, segmenter, model_error, signature, dataset_root, identity,
-                    store, detector, aligners, refiner, refiner_error, log, baseline, padding_cache,
-                )
-            model_times[name] += perf_counter() - model_started
-            model_images[name] += len(selected)
-            if selected[-1][0] == last_pending[name]:
-                log.model_finished(METHOD_NAMES[name], model_times[name], model_images[name])
-            loads[-1]["block_memory"] = processing_memory(segmenter)
-            del segmenter
-            if identity["profile"]:
-                loads[-1]["resources_after_model_release"] = resources()
-            store.set(f"method:{name}", {"signature": signature, "loads": loads})
+    process_queue(log, store, identity, samples, dataset_root, methods_path, registry, seed,
+                  groups, done, aligners, baseline, prepared, refiner, refiner_error,
+                  refiner_parameters)
 
 
 def main():
@@ -946,10 +833,8 @@ def main():
                         default="technical_validation")
     parser.add_argument("--detector", choices=DETECTORS, help="Override the default YuNet detector (provisional).")
     parser.add_argument("--configuration", action="append", default=[])
-    parser.add_argument("--block-size", type=int, help="Block size in the legacy per-model benchmark.")
     parser.add_argument("--queue-size", type=int, default=10, help="Prepared photo window (1–10).")
     parser.add_argument("--profile", action="store_true", help="Record detailed timings and resource samples.")
-    parser.add_argument("--padding-cache-mib", type=int, help="Benchmark the previous render-per-model path with this RAM cache size; 0 disables its cache.")
     parser.add_argument("--require-c0", action="store_true", help="Reject execution without a verified E2 baseline.")
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--run-dir", type=Path, help="Use an explicit new result directory.")

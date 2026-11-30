@@ -62,8 +62,8 @@ def resolve_inputs(mode, experiments):
             "dataset": "lfw", "image_ids": list(images), "manifest": str(manifest),
             "manifest_sha256": sha256(manifest), "technical_sha256": sha256(technical) if technical else None,
             "inputs_sha256": input_identity(rows, dataset_root, "lfw"),
-            "configurations": config["method_ids"], "strategies": ["padding", "cropping"],
-            "expected_rows": sum(map(len, images.values())) * len(config["method_ids"]) * 2,
+            "configurations": config["method_ids"], "strategies": ["cropping"],
+            "expected_rows": sum(map(len, images.values())) * len(config["method_ids"]),
             "configuration_sha256": {name: sha256(path) for name, path in paths.items()},
         }
 
@@ -191,7 +191,7 @@ def inspect_results(stage, path, inputs):
     else:
         fields = ("image_id", "configuration_id", "condition")
         filename = "per_image_condition.csv"
-        planned = len(inputs["image_ids"]) * len(inputs["configurations"]) * 3
+        planned = len(inputs["image_ids"]) * len(inputs["configurations"]) * 2
         image_ids = config["image_ids"]
     if image_ids != inputs["image_ids"] or config["manifest_sha256"] != inputs["manifest_sha256"]:
         raise ValueError(f"{stage.upper()} output uses a different sample")
@@ -206,7 +206,7 @@ def inspect_results(stage, path, inputs):
     ):
         raise ValueError(f"{stage.upper()} output is incomplete or has duplicate rows")
     if stage == "e3":
-        if {row["condition"] for row in rows} != {"C0", "C1", "C2"} or set(config["configurations"]) != set(inputs["configurations"]):
+        if {row["condition"] for row in rows} != {"C0", "C2"} or set(config["configurations"]) != set(inputs["configurations"]):
             raise ValueError("E3 output has unexpected conditions/configurations")
     return len(rows), sum(row["status"] == "error" for row in rows)
 
@@ -524,9 +524,16 @@ def execute(args, output, state, log):
                 if bool(failures) != bool(code):
                     raise ValueError("Executor exit status disagrees with recorded failures")
             except (OSError, ValueError, KeyError, TypeError, csv.Error) as exc:
-                entry.update(status="interrupted" if code == 130 else "failed", error=str(exc))
+                reason = str(exc)
+                execution_log = path / "execution.log"
+                if code == 1 and isinstance(exc, FileNotFoundError) and execution_log.is_file():
+                    for line in reversed(execution_log.read_text(encoding="utf-8", errors="replace").splitlines()):
+                        if "Aborted |" in line:
+                            reason = line.split("Aborted | ", 1)[-1]
+                            break
+                entry.update(status="interrupted" if code == 130 else "failed", error=reason)
                 state["status"] = entry["status"]
-                log.logger.error("%s | Incomplete | %s", stage.upper(), exc)
+                log.logger.error("%s | Incomplete | %s", stage.upper(), reason)
                 return code or 1
             entry.update(status="completed_with_failures" if failures else "completed",
                          rows=rows, failures=failures, artifact_sha256=artifact_identity(path),

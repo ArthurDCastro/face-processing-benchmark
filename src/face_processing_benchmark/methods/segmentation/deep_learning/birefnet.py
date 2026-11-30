@@ -14,7 +14,7 @@ from PIL import Image
 
 from face_processing_benchmark.core.types import PersonSegmentationResult
 
-from ._torch_device import cuda_unavailability_reason
+from ._torch_device import cuda_unavailability_reason, place_model, select_device
 
 CHECKPOINT_ID = "ZhengPeng7/BiRefNet-portrait"
 CHECKPOINT_FILES = ("config.json", "BiRefNet_config.py", "birefnet.py", "model.safetensors")
@@ -148,15 +148,12 @@ class BiRefNetSegmenter:
 
         self.config = config
         self.torch = torch
-        issue = None if config.device == "cpu" else cuda_unavailability_reason(torch)
-        if config.device == "cuda" and issue is not None:
-            raise RuntimeError(f"CUDA was requested for BiRefNet Portrait. {issue}")
-        self.cuda_fallback_reason = issue
-        self.device = torch.device("cuda" if config.device != "cpu" and issue is None else "cpu")
-        self.model = load_official_model(snapshot).eval().to(self.device, dtype=torch.float32)
+        self.device, self.cuda_fallback_reason = select_device(
+            torch, config.device, "BiRefNet Portrait", cuda_unavailability_reason,
+        )
+        self.model = place_model(load_official_model(snapshot), self.device, torch, dtype=torch.float32)
         self.mean = torch.tensor(config.mean, dtype=torch.float32).view(3, 1, 1)
         self.std = torch.tensor(config.std, dtype=torch.float32).view(3, 1, 1)
-        self._synchronize()
         self.load_ms = (perf_counter() - started) * 1000
 
     def _synchronize(self) -> None:

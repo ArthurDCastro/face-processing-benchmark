@@ -31,7 +31,7 @@ Base de fotografias faciais coletadas em condições reais, amplamente usada em 
 - Avaliar os detectores **Viola-Jones, HOG + SVM, YuNet e SCRFD** no cenário de imagens artificialmente descentralizadas.
 - Aplicar deslocamento, variação de escala e rotação controlados, armazenando os parâmetros e a semente aleatória.
 - Medir a presença de detecção, distância do centro detectado ao centro **estimado** da face, taxa de acerto segundo tolerância definida e custo computacional.
-- Avaliar as duas estratégias geométricas de centralização: **preenchimento (padding)** e **recorte (cropping)**.
+- Avaliar a centralização por recorte (Cropping).
 
 ### Limitações
 
@@ -78,7 +78,7 @@ Subconjunto de avaliação com **500 imagens de retratos sem a ofuscação dos r
 ### Uso no projeto
 
 - Realizar a avaliação final de E2 com as quatro saídas de base e os dois pipelines refinados. Em E3, comparar somente os quatro métodos de base sob as condições de centralização e recorte.
-- Comparar cada método em imagens originais, centralizadas com preenchimento e centralizadas com recorte.
+- Comparar cada método em imagens originais e centralizadas por recorte.
 - Medir qualidade de segmentação/alpha matting e desempenho computacional, segundo o protocolo previamente fixado.
 - Produzir os resultados por imagem, as tabelas, os gráficos e a discussão acadêmica.
 

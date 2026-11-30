@@ -93,3 +93,57 @@ Transformers usa `trust_remote_code=True` para executar os dois arquivos
 Python da revisão local fixada. Esses arquivos são código externo e têm as
 permissões do processo Python. Revise-os antes de usar uma revisão diferente.
 A verificação SHA-256 cobre os pesos em Safetensors.
+
+### Diagnóstico CUDA em servidores Linux
+
+Execute dentro do ambiente do benchmark e no mesmo nó, contêiner ou
+alocação de GPU que será usado no experimento.
+
+```bash
+nvidia-smi
+python -m pip check
+python scripts/check_gpu.py
+CUDA_VISIBLE_DEVICES=0 python scripts/check_gpu.py --device cuda \
+  --model modnet --model birefnet_portrait
+```
+
+O diagnóstico informa a visibilidade da GPU, o driver, a compute
+capability, as arquiteturas conhecidas pelo build do PyTorch e as versões
+de PyTorch, TorchVision e Transformers. Testa transferência, convolução,
+multiplicação matricial e interpolação em CUDA com sincronização. Selecione
+uma GPU com `CUDA_VISIBLE_DEVICES` para isolar uma placa. O carregamento
+opcional usa os pesos locais configurados no YAML e processa uma única
+imagem sintética por modelo, preservando a resolução interna. O relatório
+registra a etapa de falha e inclui traceback para erros de importação ou
+carregamento. O comando sai com status diferente de zero em caso de erro.
+
+Para escolher o ambiente:
+
+1. Identifique GPU, compute capability, driver e versão de Python no
+   servidor. O campo CUDA do `nvidia-smi` indica a versão suportada pelo
+   driver. `torch.version.cuda` identifica a versão do build instalado.
+2. Instale um par oficial **PyTorch e TorchVision** do mesmo canal e
+   build CUDA dentro de um ambiente virtual. Use o seletor oficial do
+   PyTorch ou a tabela de versões anteriores conforme o hardware, a
+   versão de Python e os mínimos do projeto. Confira os requisitos do
+   driver na documentação NVIDIA. Alguns builds deixam de incluir
+   kernels para GPUs antigas. A lista de arquiteturas é informativa e
+   o resultado dos kernels no servidor é o teste decisivo.
+3. Instale o projeto com `python -m pip install -e '.[modnet,birefnet]'`
+   no mesmo ambiente, confira `pip check` e repita o diagnóstico. O
+   BiRefNet usa o Transformers 5.0.0 e o código local da revisão fixada
+   do checkpoint. A instalação dos extras não valida a compatibilidade
+   binária do par PyTorch/TorchVision por si só.
+
+`cpu` pula o teste CUDA durante a seleção do dispositivo. `cuda`
+exige GPU funcional. `auto` pode escolher CPU se a pré-verificação
+CUDA falhar e registra o motivo. Uma falha durante a transferência ou
+a inferência em uma GPU já selecionada é reportada na etapa afetada.
+Isso mantém o dispositivo fixo para as imagens e preserva a comparação
+de desempenho. Os executores gravam ambiente, driver quando consultável,
+dispositivo efetivo, build CUDA e metadados de GPU nos resultados.
+A retomada exige identidade de ambiente compatível.
+
+Fontes oficiais [seletor PyTorch](https://pytorch.org/get-started/locally/),
+[pares de versões PyTorch/TorchVision](https://pytorch.org/get-started/previous-versions/)
+e [compatibilidade CUDA e drivers NVIDIA](https://docs.nvidia.com/deploy/cuda-compatibility/latest/minor-version-compatibility.html).

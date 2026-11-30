@@ -69,7 +69,7 @@ def test_visual_extrema_median_and_deterministic_ties():
 
 def test_stratification_and_visual_pair_ids(script):
     analysis = script("analyze_experiment")
-    rows = [dict(image_id="same", sample_id=sample, detector=detector, strategy="padding",
+    rows = [dict(image_id="same", sample_id=sample, detector=detector, strategy="cropping",
                  scenario_id=scenario, status="ok", error_normalized=value)
             for detector, values in (("a", (1, 2)), ("b", (1.5, 1)))
             for sample, scenario, value in zip(("s1", "s2"), ("S1", "S2"), values)]

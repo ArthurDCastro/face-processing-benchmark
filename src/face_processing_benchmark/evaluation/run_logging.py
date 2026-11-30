@@ -11,7 +11,7 @@ from threading import Event, Thread
 from time import perf_counter
 
 LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
-CONDITIONS = {"C0": "Original", "C1": "Padding", "C2": "Cropping"}
+CONDITIONS = {"C0": "Original", "C2": "Cropping"}
 PROGRESS_PREFIX = re.compile(r"^(\[[^\]]+\]) (\[\d+/\d+\]) (?=\[\d+/\d+\])")
 
 

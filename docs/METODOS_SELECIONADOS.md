@@ -134,10 +134,7 @@ As diferenças de qualidade e custo acima são **hipóteses**, não conclusões.
 
 ## 5. Transformações de centralização e recorte
 
-Além dos oito métodos, serão comparadas **duas estratégias geométricas**, que não entram na contagem dos algoritmos de detecção/segmentação:
-
-1. **Centralização com deslocamento e preenchimento (*padding*):** reposiciona a imagem para alinhar a face a uma posição-alvo e preenche áreas descobertas. Mantém a largura e a altura originais; o deslocamento pode retirar pixels das bordas e expor regiões artificiais.
-2. **Centralização por recorte (*cropping*):** seleciona uma região da imagem centrada ou enquadrada em torno da face. Evita adicionar pixels artificiais, mas remove conteúdo original.
+A centralização por recorte (Cropping) seleciona a maior região válida na proporção da fonte, contém a caixa facial e aproxima o rosto da posição-alvo. O recorte reduz o campo visual sem redimensionamento.
 
 **Controle:** imagem original, sem transformação. As mesmas operações geométricas devem ser aplicadas às máscaras de referência para produzir comparações válidas.
 
@@ -206,15 +203,13 @@ Esta seção define **ajustes metodológicos necessários antes dos experimentos
 
 O experimento deverá conter pelo menos três condições pareadas para **cada imagem**:
 
-1. **Original:** sem deslocamento, recorte ou preenchimento.
-2. **Deslocamento com preenchimento:** mesma pessoa e conteúdo original preservado, com regiões adicionais identificadas explicitamente.
-3. **Recorte:** região ajustada à face, com a área efetivamente preservada registrada.
+1. **Original:** sem transformação geométrica.
+2. **Recorte:** região ajustada à face, com a área efetivamente preservada registrada.
 
 Regras:
 
 - **Isolar geometria do detector:** primeiro aplicar as transformações usando as mesmas caixas faciais de referência; em uma avaliação posterior, usar caixas previstas e medir a propagação de erros da detecção.
 - **Transformação sincronizada:** aplicar às máscaras de referência a mesma transformação geométrica da imagem, com interpolação apropriada (vizinho mais próximo para máscaras binárias; interpolação contínua para alfa).
-- **Pixels sintéticos:** regiões de *padding* não têm anotação real; excluí-las das métricas principais por uma máscara de validade ou criar uma avaliação separada para essas regiões. Não presumir que preenchimento visual corresponda a fundo verdadeiro.
 - **Área comum:** além da avaliação em cada imagem transformada, calcular métricas **na interseção das regiões originalmente válidas**, para evitar que a remoção de áreas difíceis pelo recorte infle artificialmente os resultados.
 - **Tamanho e resolução:** registrar dimensões, proporção da face, área preservada e eventual redimensionamento. Se houver redimensionamento posterior, comparar também uma condição de resolução controlada.
 - **Parâmetros fixos:** definir posição-alvo da face, proporção de saída e regras de recorte antes da avaliação final, sem ajustes individuais baseados na máscara de referência.
@@ -242,7 +237,7 @@ Regras:
 - [ ] Implementar e testar o MBS e a conversão do mapa de saliência em máscara inicial.
 - [ ] Implementar e testar a geração de trimaps morfológicas para refinamento de GrabCut e MBS.
 - [ ] Definir padronização de resolução, coordenadas e limiares de binarização.
-- [ ] Implementar máscaras de validade para *padding* e recorte.
+- [ ] Implementar limites válidos do recorte.
 - [ ] Garantir sincronização das transformações aplicadas às máscaras de referência.
 - [ ] Medir tempos totais e tempos separados por estágio, incluindo inicialização.
 - [ ] Registrar resultados pareados por imagem e condição.

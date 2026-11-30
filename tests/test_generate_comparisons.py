@@ -16,7 +16,7 @@ def script(monkeypatch):
 
 def test_ranks_both_tails_per_configuration_without_overlap(script):
     rows = [
-        {"image_id": key, "configuration_id": model, "condition": "C1",
+        {"image_id": key, "configuration_id": model, "condition": "C2",
          "status": status, "iou": str(value)}
         for key, model, status, value in (
             ("a", "grabcut", "ok", 0.9), ("b", "grabcut", "ok", 0.1),
