@@ -291,8 +291,9 @@ A validação final usa apenas o manifesto existente do P3M-500-NP.
 #### E2-S3 — Qualidade e desempenho na mesma rodada
 
 O orquestrador usa E2-S3 por padrão. O executor mantém em memória a
-predição da primeira repetição medida após o aquecimento. Lê a referência
-e calcula as métricas de qualidade depois das repetições da imagem.
+predição de uma única inferência medida após o aquecimento. Lê a
+referência e calcula as métricas de qualidade depois dessa medição.
+Use E2-S2 para coletar múltiplas medições por imagem.
 Uma falha de avaliação aparece no CSV de qualidade; os tempos medidos
 continuam no CSV de desempenho. O diário confirma os registros de todas
 as repetições e a qualidade da mesma imagem e método juntos.
@@ -419,3 +420,28 @@ Antes de rodar `ppm500`, aprove a tolerância final do Boundary F1 e os
 parâmetros de aquecimento e threads. Registre o detector com a evidência
 do E1 e fixe critérios de análise, incluindo intervalos de confiança.
 O orquestrador não decide esses parâmetros.
+
+### Comparações visuais
+
+`scripts/generate_comparisons.py` usa as métricas registradas para selecionar
+até `--n` linhas de cada extremo por configuração e condição, sem repetir
+as linhas quando os extremos se sobrepõem. O padrão ordena por erro
+normalizado de centralização no E1, IoU no E2 e IoU na região comum no E3.
+Linhas sem a métrica ou com falha ficam fora do ranking. Use `--metric`
+para escolher outra coluna, por exemplo `--metric iou_full` no E3, ou
+`--path` para visualizar uma imagem específica.
+
+- **E1:** foto LFW, entrada sintética e saída de Padding ou Cropping.
+- **GrabCut, MODNet e BiRefNet:** entrada, alfa da predição, alfa de
+  referência e recorte sobre fundo claro.
+- **MBS:** os mesmos painéis e mapa de saliência quando recriado.
+- **GrabCut e MBS refinados:** máscara inicial e trimap quando recriadas,
+  além do alfa final, referência e recorte.
+- **E3:** foto de origem com contorno da região comum, quando existente,
+  entrada C1/C2 e os painéis de segmentação correspondentes.
+
+O script reutiliza PNGs do E1 e alfas retidos do E2 quando disponíveis.
+Quando faltarem, recria apenas as predições selecionadas e identifica a
+recriação na prancha. O título mantém a métrica original registrada.
+A geração visual do E3 trabalha somente em C1/C2. Por padrão a saída
+vai para um novo diretório `comparisons-*/` dentro da execução.

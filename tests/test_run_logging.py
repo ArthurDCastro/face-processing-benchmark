@@ -67,6 +67,21 @@ def test_logger_does_not_change_root_configuration():
     assert root.level == level
 
 
+def test_result_table_averages_repetitions_per_image(capsys):
+    rows = [
+        {"image_id": image, "model": "MBS", "status": "ok", "time": time}
+        for image, time in (("a", 100), ("a", 300), ("b", 400))
+    ]
+    quality = [{"model": "MBS", "status": "ok", "iou": 0.75}]
+    with experiment_logging("E2") as run:
+        run.result_table(rows, quality, ("model",), "time", (("iou", "Mean IoU"),))
+    result = capsys.readouterr().err
+    assert "Results summary" in result
+    assert next(line for line in result.splitlines() if line.startswith("MBS")).split() == [
+        "MBS", "2", "0.80", "300.00", "0.7500",
+    ]
+
+
 def test_terminal_colors_and_total_time_leave_file_plain(monkeypatch, tmp_path):
     class Terminal(io.StringIO):
         def isatty(self):

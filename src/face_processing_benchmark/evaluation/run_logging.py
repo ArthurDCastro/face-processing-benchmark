@@ -4,6 +4,7 @@ import logging
 import os
 import re
 from contextlib import contextmanager
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event, Thread
@@ -131,7 +132,6 @@ class RunLog:
 
     def loading(self, name: str) -> None:
         self.active = name
-        self.logger.info("%s | LOAD START", name)
 
     def model_finished(self, name: str, elapsed: float, images: int) -> None:
         if images:
@@ -140,6 +140,50 @@ class RunLog:
                 name, images, clock_time(elapsed), 1000 * elapsed / images,
                 extra={"completed_stage": True},
             )
+
+    def result_table(self, timing_rows, quality_rows, groups, time_field, metrics) -> None:
+        """Summarize recorded results, giving each image equal weight in mean times."""
+        timings = defaultdict(dict)
+        quality = defaultdict(dict)
+        labels = {}
+        for row in timing_rows:
+            key = tuple(row[field] for field in groups)
+            labels[key] = None
+            value = row.get(time_field)
+            if row["status"] in ("ok", "skipped_uniform") and value is not None:
+                total, count = timings[key].get(row["image_id"], (0, 0))
+                timings[key][row["image_id"]] = total + value, count + 1
+        for row in quality_rows:
+            key = tuple(row[field] for field in groups)
+            labels[key] = None
+            if row["status"] in ("ok", "skipped_uniform"):
+                for field, _ in metrics:
+                    value = row.get(field)
+                    if value is not None:
+                        total, count = quality[key].get(field, (0, 0))
+                        quality[key][field] = total + value, count + 1
+
+        header = ("Model / condition", "Images", "Total (s)", "Mean/image (ms)",
+                  *(label for _, label in metrics))
+        rows = []
+        for key in labels:
+            values = timings[key].values()
+            count = len(values)
+            total = sum(value for value, _ in values)
+            mean = sum(value / samples for value, samples in values) / count if count else None
+            means = []
+            for field, _ in metrics:
+                value, samples = quality[key].get(field, (0, 0))
+                means.append(f"{value / samples:.4f}" if samples else "—")
+            rows.append((" / ".join(key), str(count), f"{total / 1000:.2f}" if count else "—",
+                         f"{mean:.2f}" if mean is not None else "—", *means))
+        if not rows:
+            return
+        columns = tuple(zip(header, *rows, strict=True))
+        widths = [max(map(len, column)) for column in columns]
+        lines = ["  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
+                 for row in (header, *rows)]
+        self.logger.info("Results summary\n%s", "\n".join(lines))
 
     def loaded(
         self, name: str, elapsed_ms: float, *, error: str | None, device: str | None = None,

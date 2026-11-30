@@ -116,7 +116,7 @@ A comparação principal do refinamento é pareada por imagem e método de base.
 |---|---|
 | **E2-S1 — Qualidade** | Uma saída de qualidade por imagem e configuração, reutilizando a predição de base nos pares |
 | **E2-S2 — Desempenho** | Cinco repetições por imagem e configuração, após aquecimento por método e sessão, sem avaliação de referência |
-| **E2-S3 — Qualidade e desempenho** | Mesmas repetições do S2; usar a primeira predição medida para qualidade após encerrar as medições da imagem |
+| **E2-S3 — Qualidade e desempenho** | Uma inferência medida por imagem e configuração após aquecimento, seguida pela avaliação de qualidade da mesma predição |
 | Saída alfa | Padronizar valores numéricos para [0, 1], preservando saídas contínuas |
 | Saída binária | Limiar de 0,5, fixo para todos os métodos |
 | Resolução | Usar original se o método suportar; registrar redimensionamento interno e reamostragem da saída |

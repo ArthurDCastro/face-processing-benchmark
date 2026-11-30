@@ -90,7 +90,7 @@ def test_performance_resume_keeps_paired_repetitions(monkeypatch, tmp_path):
         audit.validate(output)
 
 
-def test_s3_scores_first_repetition_after_all_timing_runs(monkeypatch, tmp_path):
+def test_s3_scores_the_single_measured_run_after_warmup(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     e2 = importlib.import_module("run_e2")
     audit = importlib.import_module("validate_e2_results")
@@ -116,7 +116,7 @@ def test_s3_scores_first_repetition_after_all_timing_runs(monkeypatch, tmp_path)
         return PersonSegmentationResult(mask, "ok", 1)
 
     def reference(*_):
-        assert events == ["segment"] * 3
+        assert events == ["segment"] * 2
         events.append("reference")
         return foreground.astype(np.float32)
 
@@ -130,11 +130,11 @@ def test_s3_scores_first_repetition_after_all_timing_runs(monkeypatch, tmp_path)
     output, failures = e2.run(argparse.Namespace(
         config=config, output_root=tmp_path / "results", mode="technical_validation",
         configuration=["grabcut"], scenario="E2-S3", image_id="image", limit=None,
-        warmup=1, repetitions=2, threads=1, device="cpu", resume=None, log_file=False,
+        warmup=1, repetitions=None, threads=1, device="cpu", resume=None, log_file=False,
         retain_c0_alpha=True,
     ))
-    assert failures == 0 and audit.validate(output) == (1, 1, 3, 0)
-    assert events == ["segment", "segment", "segment", "reference"]
+    assert failures == 0 and audit.validate(output) == (1, 1, 2, 0)
+    assert events == ["segment", "segment", "reference"]
     decode.assert_called_once()
     with (output / "per_image.csv").open(newline="") as stream:
         row, = csv.DictReader(stream)
@@ -142,5 +142,5 @@ def test_s3_scores_first_repetition_after_all_timing_runs(monkeypatch, tmp_path)
     np.testing.assert_array_equal(np.load(output / row["alpha_path"]), foreground)
     with (output / "timing_repeats.csv").open(newline="") as stream:
         timing = list(csv.DictReader(stream))
-    assert [row["repetition"] for row in timing] == ["1", "2"]
+    assert [row["repetition"] for row in timing] == ["1"]
     assert "iou" not in timing[0]

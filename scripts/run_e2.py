@@ -389,6 +389,10 @@ def performance_settings(args, common, grouped) -> dict:
     if warmups is None and args.mode != "final_evaluation":
         warmups = 1
     repetitions = args.repetitions if args.repetitions is not None else settings["repetitions"]
+    if args.scenario == "E2-S3":
+        if args.repetitions not in (None, 1):
+            raise ValueError("E2-S3 uses one measured run per image; use E2-S2 for repetitions")
+        repetitions = 1
     threads = args.threads if args.threads is not None else common["execution"]["threads"]
     if threads is None and args.mode != "final_evaluation":
         threads = 1
@@ -515,6 +519,14 @@ def execute(
                 )
         finally:
             failures = export_results(output, common, identity, store)
+        timing = (row for batch in store.batches() for row in batch)
+        quality = (
+            {**row, **row.get("quality", {})}
+            for batch in store.batches() for row in batch
+            if identity["scenario"] != "E2-S2" and row.get("repetition", 1) == 1
+        )
+        log.result_table(timing, quality, ("configuration_id",), "total_ms",
+                         (("iou", "Mean IoU"), ("dice", "Mean Dice"), ("boundary_f1", "Mean BF1")))
     log.finish()
     return output, failures
 

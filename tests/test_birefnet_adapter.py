@@ -159,8 +159,13 @@ def test_official_loader_uses_local_safetensors_and_checks_keys(config, monkeypa
         sys.modules, "transformers",
         SimpleNamespace(AutoModelForImageSegmentation=SimpleNamespace(from_pretrained=load)),
     )
+    progress = Mock()
+    progress.is_progress_bar_enabled.return_value = True
+    monkeypatch.setitem(sys.modules, "transformers.utils", SimpleNamespace(logging=progress))
     with pytest.raises(ValueError, match="missing_keys"):
         birefnet.load_official_model(config.cache_dir)
+    progress.disable_progress_bar.assert_called_once()
+    progress.enable_progress_bar.assert_called_once()
     load.assert_called_once_with(
         config.cache_dir, trust_remote_code=True, local_files_only=True,
         use_safetensors=True, output_loading_info=True,

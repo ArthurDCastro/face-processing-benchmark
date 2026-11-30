@@ -278,6 +278,13 @@ def export(output, store, identity):
     return sum(row["status"] == "error" for row in rows)
 
 
+def report_table(store, log):
+    rows = [row for batch in store.batches() for row in batch if row["condition"] != "C0"]
+    log.result_table(rows, rows, ("configuration_id", "condition"), "pipeline_ms",
+                     (("iou_common", "Mean IoU common"), ("boundary_f1_common", "Mean BF1 common"),
+                      ("iou_full", "Mean IoU full")))
+
+
 def run(args):
     experiment = load_yaml(args.config, "experiment")
     e2 = load_yaml(args.e2_config, "experiment")
@@ -425,6 +432,7 @@ def run(args):
                 )
             finally:
                 failures = export(output, store, identity)
+            report_table(store, log)
             log.finish()
     return output, failures
 

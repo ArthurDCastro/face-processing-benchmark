@@ -181,6 +181,12 @@ def export(output, store, identity):
     return failures
 
 
+def report_table(store, log):
+    rows = [row for batch in store.batches() for row in batch]
+    log.result_table(rows, rows, ("detector", "strategy"), "total_ms",
+                     (("error_px", "Mean error (px)"), ("error_normalized", "Mean normalized error")))
+
+
 def run(args):
     experiment, paths, common, selected, manifest, technical = selection(args.config, args.technical)
     canvas = experiment["synthetic_canvas"]
@@ -297,6 +303,7 @@ def run(args):
                     model = None
             finally:
                 failures = export(output, store, identity)
+            report_table(store, log)
             log.finish()
     return output, failures
 

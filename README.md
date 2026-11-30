@@ -41,9 +41,9 @@ python scripts/prepare_e1_samples.py
 python scripts/run_all.py --mode test
 ```
 
-Por padrão, o E2 roda no cenário combinado `E2-S3`. A primeira repetição
-medida fornece a máscara para qualidade, e as métricas são calculadas
-depois das medições. Use `--e2-scenarios E2-S1 E2-S2` para separar as
+Por padrão, o E2 roda no cenário combinado `E2-S3`. Uma única inferência
+medida por imagem fornece o tempo e a máscara para qualidade. As
+métricas são calculadas após a medição. Use `--e2-scenarios E2-S1 E2-S2` para separar as
 rodadas ou `--retain-c0-alpha` para disponibilizar as máscaras ao E3.
 
 O E3 usa YuNet por padrão. O `run_all.py` encaminha `--detector` ao E3.
@@ -70,6 +70,10 @@ em espera. O progresso do E2 soma os cenários selecionados. Ao concluir
 cada modelo, o log mostra o tempo de processamento após o carregamento
 e a média por imagem processada na sessão.
 
+No fim de cada experimento, o terminal resume os tempos registrados e as
+métricas médias por modelo e condição. A média de tempo dá o mesmo peso
+a cada imagem, mesmo quando há repetições no E2-S2.
+
 Antes de usar `ppm500`, registre o detector escolhido no E1 e fixe a
 tolerância do Boundary F1, o aquecimento e o número de threads.
 [Configuração e retomada](docs/CONFIGURACAO_EXPERIMENTOS.md)
@@ -87,3 +91,20 @@ próprio dataset.
 - [Métodos](docs/METODOS_SELECIONADOS.md)
 - [Datasets](docs/DATASETS_SELECIONADOS.md)
 - [Etapas do projeto](ETAPAS.md)
+
+### Comparações visuais
+
+Gere pranchas a partir dos resultados de uma execução:
+
+```bash
+python scripts/generate_comparisons.py --run-dir CAMINHO_DO_E2 --n 3 --method grabcut
+python scripts/generate_comparisons.py --run-dir CAMINHO_DO_E3 --path foto.jpg --condition C2
+python scripts/generate_comparisons.py --run-dir CAMINHO_DO_E2 --all-methods
+```
+
+O primeiro comando seleciona as melhores e piores linhas por configuração.
+O segundo aceita o caminho, o nome ou o ID da imagem. Ao passar o diretório
+principal do benchmark, indique também `--experiment e1`, `e2` ou `e3`.
+Com `--all-methods`, o script gera por padrão o melhor e o pior resultado
+válido de cada configuração e condição e organiza os PNGs em subpastas.
+[Critérios e conteúdo das pranchas](docs/CONFIGURACAO_EXPERIMENTOS.md#comparações-visuais)

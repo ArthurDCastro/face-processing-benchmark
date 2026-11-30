@@ -111,12 +111,19 @@ def verify_checkpoint(snapshot: Path, expected_sha256: str) -> str:
 
 def load_official_model(snapshot: Path):
     from transformers import AutoModelForImageSegmentation
+    from transformers.utils import logging as transformers_logging
 
     # The pinned model defines its architecture in the two local Python files.
-    model, info = AutoModelForImageSegmentation.from_pretrained(
-        snapshot, trust_remote_code=True, local_files_only=True,
-        use_safetensors=True, output_loading_info=True,
-    )
+    progress_enabled = transformers_logging.is_progress_bar_enabled()
+    transformers_logging.disable_progress_bar()
+    try:
+        model, info = AutoModelForImageSegmentation.from_pretrained(
+            snapshot, trust_remote_code=True, local_files_only=True,
+            use_safetensors=True, output_loading_info=True,
+        )
+    finally:
+        if progress_enabled:
+            transformers_logging.enable_progress_bar()
     for key in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs"):
         if info.get(key):
             raise ValueError(f"Incompatible BiRefNet Portrait checkpoint ({key}): {info[key]}")
