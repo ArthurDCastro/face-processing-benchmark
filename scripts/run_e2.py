@@ -25,6 +25,7 @@ from face_processing_benchmark.evaluation.e2 import (
     SUCCESS,
     Configuration,
     evaluate_image,
+    score_predictions,
 )
 
 from face_processing_benchmark.evaluation.run_logging import (
@@ -170,7 +171,7 @@ def error_record(config: Configuration, stage: str, error: str) -> dict:
 
 def image_records(
     samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
-    refiner_error, threshold, tolerance, log, performance, done, retain_dir=None, *, overall_offset=0, overall_total=None,
+    refiner_error, threshold, tolerance, log, performance, done, retain_dir=None, *, overall_offset=0, overall_total=None, combined=False,
 ):
     total = len(samples)
     repetitions = performance["repetitions"] if performance else 1
@@ -232,7 +233,12 @@ def image_records(
                 "alpha_path": path.relative_to(retain_dir).as_posix(),
             }
 
-        def evaluate(*, warmup=False):
+        captured = {}
+
+        def capture(record, mask):
+            captured[record["configuration_id"]] = mask
+
+        def evaluate(*, warmup=False, collect=False):
             return list(evaluate_image(
                 image, load_reference if performance is None else None,
                 segmenter=segmenter, configurations=configurations, refiner=refiner,
@@ -240,7 +246,7 @@ def image_records(
                 boundary_tolerance_px=tolerance, profile_rss=performance is not None and not warmup,
                 before_refinement=(lambda cfg: log.processing(tasks[cfg.identifier]))
                 if performance is None and not initial.refined else None,
-                on_prediction=retain if retain_dir is not None else None,
+                on_prediction=capture if collect else retain if retain_dir is not None and not combined else None,
             ))
 
         if warmups:
@@ -253,9 +259,28 @@ def image_records(
                             row.get("failure_stage"), row.get("error_reason"),
                         )
             warmups = 0
+        measured = []
         for rep in pending:
             log.active = tasks[initial.identifier]
-            yield rep, [dict(identity, **row) for row in evaluate()], tasks
+            rows = [dict(identity, **row) for row in evaluate(collect=combined and rep == 1)]
+            if combined:
+                measured.append((rep, rows))
+            else:
+                yield rep, rows, tasks
+        if combined:
+            first = measured[0][1]
+            predictions = [(row.copy(), captured.get(row["configuration_id"])) for row in first]
+            quality_rows = score_predictions(
+                predictions, load_reference, image.shape[:2], threshold, tolerance,
+                on_prediction=retain if retain_dir is not None else None,
+            )
+            for row, quality in zip(first, quality_rows, strict=True):
+                row["quality"] = {
+                    key: value for key, value in quality.items()
+                    if key not in row or row[key] != value
+                }
+            for rep, rows in measured:
+                yield rep, rows, tasks
         del image
 
 
@@ -310,9 +335,9 @@ def run(args: argparse.Namespace) -> tuple[Path, int]:
         if len(samples) != expected:
             raise ValueError(f"{manifest}: expected {expected} final samples")
     scenario = getattr(args, "scenario", "E2-S1")
-    performance = performance_settings(args, common, grouped) if scenario == "E2-S2" else None
-    if performance is not None and getattr(args, "retain_c0_alpha", False):
-        raise ValueError("Alpha retention is available only for E2-S1")
+    performance = performance_settings(args, common, grouped) if scenario in ("E2-S2", "E2-S3") else None
+    if scenario == "E2-S2" and getattr(args, "retain_c0_alpha", False):
+        raise ValueError("Alpha retention is available only for E2-S1 and E2-S3")
     if args.image_id is not None:
         samples = [sample for sample in samples if sample[0] == args.image_id]
         if not samples:
@@ -329,7 +354,7 @@ def run(args: argparse.Namespace) -> tuple[Path, int]:
         if args.mode != "final_evaluation"
         else experiment["evaluation"]["final_boundary_tolerance_px"]
     )
-    if performance is not None:
+    if scenario == "E2-S2":
         tolerance = None
     elif not finite_number(tolerance) or tolerance < 0:
         raise ValueError("Set a nonnegative Boundary F1 tolerance in pixels for the selected mode")
@@ -415,7 +440,7 @@ def execute(
     hashes = {key: fingerprint(path.read_text()) for key, path in paths.items()}
     identity = {
         "schema_version": 1,
-        "scenario": "E2-S2" if performance else "E2-S1",
+        "scenario": getattr(args, "scenario", "E2-S1"),
         "mode": args.mode, "dataset": dataset,
         "threshold": threshold, "boundary_tolerance_px": tolerance,
         "manifest": str(manifest), "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
@@ -432,6 +457,11 @@ def execute(
             "summary": experiment["outputs"]["summary"],
         },
     }
+    if identity["scenario"] == "E2-S3":
+        identity["output_files"].update(
+            quality=experiment["outputs"]["per_sample"]["file"],
+            quality_pairs="paired_quality_deltas.csv",
+        )
     for name in grouped.keys() & {"modnet", "birefnet_portrait"}:
         path = ROOT / registry["methods"][name]["config_file"]
         identity["config_files_sha256"][name] = fingerprint(path.read_text())
@@ -565,13 +595,15 @@ def run_method(
         for cfg in configurations
     }
     quiet = performance is not None
+    combined = getattr(args, "scenario", "E2-S1") == "E2-S3"
+    batch = []
     totals = {}
     model_started = perf_counter()
     processed = set()
     for rep, rows, tasks in image_records(
         samples, dataset, dataset_root, configurations, segmenter, load_error, refiner,
         refiner_error, threshold, tolerance, log, performance, done, retain_dir=retain_dir,
-        overall_offset=overall_offset, overall_total=overall_total,
+        overall_offset=overall_offset, overall_total=overall_total, combined=combined,
     ):
         for row in rows:
             config_id = row["configuration_id"]
@@ -587,9 +619,20 @@ def run_method(
             )
             if quiet:
                 row["repetition"] = rep
-        store.save(name, rows[0]["image_id"], rep, rows)
+        if combined:
+            batch.append((rep, rows))
+            if rep == performance["repetitions"]:
+                store.save_many(name, rows[0]["image_id"], batch)
+                batch.clear()
+        else:
+            store.save(name, rows[0]["image_id"], rep, rows)
         processed.add(rows[0]["image_id"])
         for row in rows:
+            quality = row.get("quality", {})
+            if quality.get("status") == "error":
+                log.logger.error("%s | QUALITY ERROR | %s: %s",
+                                 tasks[row["configuration_id"]], quality.get("failure_stage"),
+                                 quality.get("error_reason"))
             if quiet and row.get("total_ms") is not None:
                 totals.setdefault(row["configuration_id"], []).append(row["total_ms"])
             log.result(
@@ -612,39 +655,59 @@ def run_method(
 def export_results(output, common, identity, store) -> int:
     configs = identity["configurations"]
     performance = identity["performance"] is not None
-    counts = {config_id: Counter() for config_id in configs}
     files = identity["output_files"]
     methods = {cfg["method"] for cfg in configs.values()}
     methods = {name: store.get(f"method:{name}") for name in sorted(methods)}
 
-    def rows():
-        for batch in store.batches():
-            for row in batch:
-                counts[row["configuration_id"]][row["status"]] += 1
-                if row["status"] == "error":
-                    counts[row["configuration_id"]][f"failed:{row['failure_stage']}"] += 1
-                yield row
+    def export_view(results_file, pairs_file, *, timing, first_only=False):
+        counts = {config_id: Counter() for config_id in configs}
 
-    fields = FIELDS
-    if identity["retain_c0_alpha"]:
-        fields += ("source_sha256", "reference_sha256", "alpha_path", "alpha_sha256")
-    pairs = ("image_id", "method", "configuration_id", "base_status", "refined_status")
-    if performance:
-        fields = tuple(field for field in fields if field not in METRICS)
-        fields += ("repetition", "sampled_peak_rss_mib")
-        pairs += ("repetition", "delta_total_ms")
-    else:
-        pairs += tuple(f"delta_{metric}" for metric in DELTA_FIELDS)
+        def batches():
+            for batch in store.batches():
+                if first_only and batch[0]["repetition"] != 1:
+                    continue
+                rows = []
+                for row in batch:
+                    clean = {k: v for k, v in row.items() if k != "quality"}
+                    if first_only:
+                        clean.update(row.get("quality", {}))
+                    rows.append(clean)
+                yield rows
 
-    def deltas():
-        for batch in store.batches():
-            for delta in paired_deltas(batch, performance=performance):
-                if performance:
-                    delta["repetition"] = batch[0]["repetition"]
-                yield delta
+        fields = FIELDS
+        if identity["retain_c0_alpha"] and not timing:
+            fields += ("source_sha256", "reference_sha256", "alpha_path", "alpha_sha256")
+        pairs = ("image_id", "method", "configuration_id", "base_status", "refined_status")
+        if timing:
+            fields = tuple(field for field in fields if field not in METRICS)
+            fields += ("repetition", "sampled_peak_rss_mib")
+            pairs += ("repetition", "delta_total_ms")
+        else:
+            pairs += tuple(f"delta_{metric}" for metric in DELTA_FIELDS)
 
-    write_csv(output / files["results"], fields, rows())
-    write_csv(output / files["pairs"], pairs, deltas())
+        def rows():
+            for batch in batches():
+                for row in batch:
+                    counts[row["configuration_id"]][row["status"]] += 1
+                    if row["status"] == "error":
+                        counts[row["configuration_id"]][f"failed:{row['failure_stage']}"] += 1
+                    yield {field: row.get(field) for field in fields}
+
+        def deltas():
+            for batch in batches():
+                for delta in paired_deltas(batch, performance=timing):
+                    if timing:
+                        delta["repetition"] = batch[0]["repetition"]
+                    yield delta
+
+        write_csv(output / results_file, fields, rows())
+        write_csv(output / pairs_file, pairs, deltas())
+        return counts
+
+    counts = export_view(files["results"], files["pairs"], timing=performance)
+    quality_counts = None
+    if identity["scenario"] == "E2-S3":
+        quality_counts = export_view(files["quality"], files["quality_pairs"], timing=False, first_only=True)
     refiner = store.get("refiner") or {}
     write_json(output / common["outputs"]["effective_config"], {
         **identity, "methods": {
@@ -653,7 +716,7 @@ def export_results(output, common, identity, store) -> int:
         "classical_refinement": refiner.get("parameters"),
     })
     write_json(output / files["summary"], {
-        "configurations": counts, "method_loads": methods,
+        "configurations": counts, "quality_configurations": quality_counts, "method_loads": methods,
         "closed_form_matting_load_ms": refiner.get("load_ms"),
         "closed_form_matting_load_times_ms": refiner.get("load_times_ms", []),
         "closed_form_matting_load_error": refiner.get("error"),
@@ -663,7 +726,7 @@ def export_results(output, common, identity, store) -> int:
             "for E2-S2; CUDA peak allocated by PyTorch per repetition."
         ),
     })
-    return sum(counter["error"] for counter in counts.values())
+    return sum(c["error"] for view in (counts, quality_counts or {}) for c in view.values())
 
 
 def main() -> int:
@@ -674,7 +737,7 @@ def main() -> int:
     parser.add_argument("--mode", choices=("technical_validation", "full_development", "final_evaluation"),
                         default="technical_validation")
     parser.add_argument("--configuration", action="append", default=[])
-    parser.add_argument("--scenario", choices=("E2-S1", "E2-S2"), default="E2-S1")
+    parser.add_argument("--scenario", choices=("E2-S1", "E2-S2", "E2-S3"), default="E2-S1")
     parser.add_argument("--retain-c0-alpha", action="store_true", help="Opt in to verified E3 baseline reuse.")
     parser.add_argument("--resume", type=Path, help="Resume a run with the same options and inputs.")
     parser.add_argument("--warmup", type=int, help="E2-S2 untimed runs per method and session.")

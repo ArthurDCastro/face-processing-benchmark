@@ -89,8 +89,25 @@ def validate(output: Path, *, require_final=False):
         raise ValueError("Expected the full final selection of 500 images and six configurations")
 
     performance = config["performance"]
-    if config["scenario"] != ("E2-S2" if performance else "E2-S1"):
+    scenarios = ("E2-S2", "E2-S3") if performance else ("E2-S1",)
+    if config["scenario"] not in scenarios:
         raise ValueError("Scenario does not match the run settings")
+    rows, failures = validate_view(
+        output, config, summary, files["results"], files["pairs"], performance,
+        summary["configurations"],
+    )
+    if config["scenario"] == "E2-S3":
+        quality_rows, quality_failures = validate_view(
+            output, config, summary, files["quality"], files["quality_pairs"], None,
+            summary["quality_configurations"],
+        )
+        rows += quality_rows
+        failures += quality_failures
+    return len(ids), len(configurations), rows, failures
+
+
+def validate_view(output, config, summary, results_file, pairs_file, performance, expected_counts):
+    ids, configurations, dataset = config["image_ids"], config["configurations"], config["dataset"]
     repeats = performance["repetitions"] if performance else 1
     if type(repeats) is not int or repeats < 1:
         raise ValueError("Invalid repetition count")
@@ -100,7 +117,7 @@ def validate(output: Path, *, require_final=False):
 
     fields = ("image_id", "configuration_id", "base_ms", "total_ms", "shared_mask_id")
     fields += ("repetition", "sampled_peak_rss_mib") if performance else METRICS
-    results = unique_rows(output / files["results"], key, fields)
+    results = unique_rows(output / results_file, key, fields)
     expected = set(product(ids, configurations, range(1, repeats + 1)))
     if results.keys() != expected:
         raise ValueError(f"Coverage mismatch: {len(expected - results.keys())} missing, "
@@ -153,11 +170,11 @@ def validate(output: Path, *, require_final=False):
         for field, value in row.items():
             if value and field.endswith(("_ms", "_mib")):
                 number(value, field)
-    if counts != summary["configurations"]:
+    if counts != expected_counts:
         raise ValueError("Summary counts do not match the results")
 
     metrics = ("total_ms",) if performance else (*METRICS, "total_ms")
-    pairs = unique_rows(output / files["pairs"], key, [f"delta_{metric}" for metric in metrics])
+    pairs = unique_rows(output / pairs_file, key, [f"delta_{metric}" for metric in metrics])
     paired_configs = {cid for cid, spec in configurations.items()
                       if spec["refined"] and spec["method"] in configurations}
     if pairs.keys() != {k for k in expected if k[1] in paired_configs}:
@@ -179,7 +196,7 @@ def validate(output: Path, *, require_final=False):
                     raise ValueError(f"Inconsistent paired delta: {key(pair)}")
             elif recorded:
                 raise ValueError(f"Unexpected paired delta: {key(pair)}")
-    return len(ids), len(configurations), len(results), sum(c["error"] for c in counts.values())
+    return len(results), sum(c["error"] for c in counts.values())
 
 
 def main() -> int:

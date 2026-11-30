@@ -36,6 +36,10 @@ scenarios:
   E2-S2:
     purpose: performance
     settings_from: common.performance
+  E2-S3:
+    purpose: quality_and_performance
+    settings_from: common.performance
+    quality_repetition: 1
 evaluation:
   metrics_from: common.policies.segmentation.metrics
   primary_region: original_image

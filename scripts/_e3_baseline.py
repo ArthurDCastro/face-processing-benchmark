@@ -20,15 +20,16 @@ class Baseline:
         self.output = output.resolve()
         self.config = json.loads((self.output / "config.json").read_text())
         self.summary = json.loads((self.output / "summary.json").read_text())
-        if self.config.get("scenario") != "E2-S1" or not self.config.get("retain_c0_alpha"):
-            raise BaselineMismatch("E2 run has no verified retained alpha; pass --recompute-c0")
+        if self.config.get("scenario") not in ("E2-S1", "E2-S3") or not self.config.get("retain_c0_alpha"):
+            raise BaselineMismatch("E2 run has no verified retained alpha; run E2 with --retain-c0-alpha")
         keys = ("dataset", "manifest_sha256", "threshold", "boundary_tolerance_px", "environment")
         if "modnet_source_sha256" in identity:
             keys += ("modnet_source_sha256",)
         for key in keys:
             if fingerprint(self.config.get(key)) != fingerprint(identity.get(key)):
-                raise BaselineMismatch(f"E2 baseline differs in {key}; pass --recompute-c0")
-        results = self.output / self.config["output_files"]["results"]
+                raise BaselineMismatch(f"E2 baseline differs in {key}; run E2 with --retain-c0-alpha")
+        files = self.config["output_files"]
+        results = self.output / files.get("quality", files["results"])
         with results.open(newline="", encoding="utf-8") as stream:
             self.rows = {}
             for row in csv.DictReader(stream, strict=True):

@@ -288,6 +288,24 @@ Execuções antigas sem diário permanecem como evidência técnica.
 Os valores científicos pendentes permanecem em aberto nos YAMLs.
 A validação final usa apenas o manifesto existente do P3M-500-NP.
 
+#### E2-S3 — Qualidade e desempenho na mesma rodada
+
+O orquestrador usa E2-S3 por padrão. O executor mantém em memória a
+predição da primeira repetição medida após o aquecimento. Lê a referência
+e calcula as métricas de qualidade depois das repetições da imagem.
+Uma falha de avaliação aparece no CSV de qualidade; os tempos medidos
+continuam no CSV de desempenho. O diário confirma os registros de todas
+as repetições e a qualidade da mesma imagem e método juntos.
+
+`per_image.csv` e `paired_quality_deltas.csv` guardam qualidade.
+`timing_repeats.csv` e `paired_deltas.csv` guardam desempenho.
+O S3 usa os mesmos parâmetros e dispositivo para qualidade e desempenho.
+Os cenários S1 e S2 continuam disponíveis para rodadas independentes.
+
+```bash
+python scripts/run_e2.py --scenario E2-S3 --limit 1
+```
+
 ### 3.6 E3 — Influência da centralização e do recorte
 
 - Dataset final P3M-500-NP com as seis configurações do E2 e três condições. A comparação C0/C1/C2 mantém a configuração de segmentação fixa.
@@ -323,10 +341,12 @@ imagem inteira. Sem região comum ou com falha em um dos lados, o par
 fica indisponível e permanece no CSV de diferenças. As falhas continuam
 no denominador de cobertura. Os tempos registrados de detecção e
 alinhamento são os da preparação geométrica e entram no custo estimado
-de cada condição. As métricas, a reprojeção e os logs ficam fora do tempo
-de segmentação.
+de cada condição. O E3 faz uma única medição de segmentação por imagem e
+configuração em C1 e C2. As métricas são calculadas depois, e a reprojeção
+e os logs também ficam fora do tempo de segmentação. As repetições
+cronometradas do E2-S3 pertencem ao E2.
 
-Para reutilizar C0, gere E2-S1 com `--retain-c0-alpha`. A opção preserva
+Para reutilizar C0, gere E2-S1 ou E2-S3 com `--retain-c0-alpha`. A opção preserva
 as predições originais em NPY e registra hashes da predição, da imagem e
 da referência. O E3 verifica essas identidades, configurações, código,
 checkpoints, definições de métricas e ambiente. Com `--e2-run`, uma

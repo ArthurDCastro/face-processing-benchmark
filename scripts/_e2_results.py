@@ -92,6 +92,17 @@ class Journal:
             (method, image_id, repetition, json.dumps(rows, allow_nan=False)),
         )
 
+    def save_many(self, method, image_id, repetitions):
+        self.connection.execute("BEGIN")
+        try:
+            for repetition, rows in repetitions:
+                self.save(method, image_id, repetition, rows)
+        except BaseException:
+            self.connection.rollback()
+            raise
+        else:
+            self.connection.commit()
+
     def batches(self):
         for (rows,) in self.connection.execute("SELECT rows FROM batches ORDER BY rowid"):
             yield json.loads(rows)

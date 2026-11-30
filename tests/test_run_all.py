@@ -120,12 +120,12 @@ def test_order_arguments_manifest_and_resume(cli, simulated, tmp_path, monkeypat
     state = cli.read_json(output / "manifest.json")
     assert state["stages"]["e1"]["status"] == "completed"
     assert state["stages"]["e3"]["status"] == "interrupted"
-    assert [stage for _, stage, _ in calls] == ["e1", "e2-s1", "e2-s2", "e3"]
+    assert [stage for _, stage, _ in calls] == ["e1", "e2-s3", "e3"]
     assert "--technical" in calls[0][2]
-    assert ["--warmup", "2"] == calls[2][2][calls[2][2].index("--warmup"):][:2]
+    assert ["--warmup", "2"] == calls[1][2][calls[1][2].index("--warmup"):][:2]
     monkeypatch.setattr(cli.subprocess, "run", launch)
     assert cli.run(options(tmp_path, resume="latest", detector=None)) == 0
-    assert [stage for _, stage, _ in calls] == ["e1", "e2-s1", "e2-s2", "e3", "e3"]
+    assert [stage for _, stage, _ in calls] == ["e1", "e2-s3", "e3", "e3"]
     assert "--resume" in calls[-1][2] and "--detector" in calls[-1][2]
     assert cli.read_json(output / "summary.json")["status"] == "completed"
 
@@ -194,5 +194,5 @@ def test_executor_signal_exit_is_propagated(cli, simulated, tmp_path, monkeypatc
     output, = (tmp_path / "test").iterdir()
     state = cli.read_json(output / "summary.json")
     assert state["stages"]["e1"]["status"] == "failed"
-    assert state["stages"]["e2-s1"]["status"] == "pending"
+    assert state["stages"]["e2-s3"]["status"] == "pending"
     assert len(calls) == 1

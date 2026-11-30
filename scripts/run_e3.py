@@ -6,7 +6,7 @@ import csv
 import json
 import sqlite3
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import cache
 from pathlib import Path
 from tempfile import mkdtemp
@@ -385,6 +385,8 @@ def run(args):
         log.logger.info("Run directory: %s | Detector: %s (%s)", output, detector_id, selection)
         baseline = Baseline(args.e2_run, identity) if args.e2_run else None
         identity["baseline"] = baseline.identity if baseline else "e2_baseline_unavailable"
+        if baseline is not None and baseline.config["scenario"] == "E2-S3":
+            cv2.setNumThreads(baseline.config["performance"]["threads"])
         if baseline is None:
             log.logger.warning("C0 results and paired deltas unavailable without verified E2-S1 alpha")
         with journal(output, identity, resume=bool(args.resume)) as store:
@@ -467,8 +469,15 @@ def process_blocks(
             segmenter = model_error = parameters = checkpoint_id = None
             try:
                 definition = method_definition(name, registry, methods_path, seed)
-                parameters, checkpoint_id = asdict(definition.config), definition.checkpoint_id
-                segmenter = definition.build(definition.config)
+                config = definition.config
+                if baseline is not None and baseline.config["scenario"] == "E2-S3" and name in ("modnet", "birefnet_portrait"):
+                    import torch
+
+                    performance = baseline.config["performance"]
+                    torch.set_num_threads(performance["threads"])
+                    config = replace(config, device=performance["device"])
+                parameters, checkpoint_id = asdict(config), definition.checkpoint_id
+                segmenter = definition.build(config)
                 signature = runtime_signature(parameters, checkpoint_id, segmenter)
             except PROCESSING_ERRORS as exc:
                 model_error = str(exc)

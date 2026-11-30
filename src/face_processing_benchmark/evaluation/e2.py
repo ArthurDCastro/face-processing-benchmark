@@ -157,9 +157,20 @@ def evaluate_image(
         predictions.append((record, mask))
 
     if reference is None:
-        yield from (record for record, _ in predictions)
+        for record, mask in predictions:
+            if mask is not None and on_prediction is not None:
+                on_prediction(record, mask)
+            yield record
         return
 
+    yield from score_predictions(
+        predictions, reference, shape, threshold, boundary_tolerance_px, score, on_prediction,
+    )
+
+
+def score_predictions(predictions, reference, shape, threshold, boundary_tolerance_px,
+                      score=None, on_prediction=None):
+    """Score already measured predictions without invoking the segmenter."""
     try:
         reference_alpha = None
         if any(mask is not None for _, mask in predictions):

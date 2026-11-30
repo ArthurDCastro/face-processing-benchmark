@@ -41,6 +41,11 @@ python scripts/prepare_e1_samples.py
 python scripts/run_all.py --mode test
 ```
 
+Por padrão, o E2 roda no cenário combinado `E2-S3`. A primeira repetição
+medida fornece a máscara para qualidade, e as métricas são calculadas
+depois das medições. Use `--e2-scenarios E2-S1 E2-S2` para separar as
+rodadas ou `--retain-c0-alpha` para disponibilizar as máscaras ao E3.
+
 O E3 usa YuNet por padrão. O `run_all.py` encaminha `--detector` ao E3.
 A comparação dos quatro detectores no E1 segue o protocolo.
 

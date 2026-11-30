@@ -32,7 +32,7 @@ from face_processing_benchmark.evaluation.run_logging import (
 )
 
 ORDER = ("e1", "e2", "e3")
-SCENARIOS = ("E2-S1", "E2-S2")
+SCENARIOS = ("E2-S1", "E2-S2", "E2-S3")
 MODES = {
     "test": ("technical_validation", "ppm100", 20),
     "ppm100": ("full_development", "ppm100", 100),
@@ -109,7 +109,8 @@ def baseline_ready(path, inputs):
     cfg = read_json(path / "config.json")
     if not cfg.get("retain_c0_alpha"):
         return False
-    with (path / cfg["output_files"]["results"]).open(newline="", encoding="utf-8") as stream:
+    files = cfg["output_files"]
+    with (path / files.get("quality", files["results"])).open(newline="", encoding="utf-8") as stream:
         keys = {(row["image_id"], row["configuration_id"]) for row in csv.DictReader(stream)
                 if row["status"] in ("ok", "skipped_uniform") and row.get("alpha_sha256")}
     return all((image, cfg_id) in keys for image in inputs["image_ids"]
@@ -206,7 +207,8 @@ def e3_options(args, inputs, state):
     options = ["--detector", args.detector] if args.detector else []
     if args.e2_run:
         return [*options, "--e2-run", str(args.e2_run.resolve())]
-    source = state["stages"].get("e2-s1", {}).get("result_dir")
+    source = (state["stages"].get("e2-s3", {}).get("result_dir")
+              or state["stages"].get("e2-s1", {}).get("result_dir"))
     if source and baseline_ready(source, inputs):
         options.extend(("--e2-run", str(Path(source).resolve())))
     return options
@@ -222,9 +224,9 @@ def stage_command(stage, script, args, inputs, state, output, saved_options=None
         )]
     else:
         options = ["--mode", inputs["mode"], "--all", "--scenario", stage.upper()]
-        if stage == "e2-s1" and args.retain_c0_alpha:
+        if stage in ("e2-s1", "e2-s3") and args.retain_c0_alpha:
             options.append("--retain-c0-alpha")
-        if stage == "e2-s2":
+        if stage in ("e2-s2", "e2-s3"):
             for key in ("warmup", "repetitions", "threads"):
                 value = getattr(args, key)
                 if value is not None:
@@ -374,7 +376,7 @@ def execute(args, output, state, log):
                 raise ValueError(f"Cannot change --{key.replace('_', '-')} on resume")
             setattr(args, key, Path(old) if key == "reuse_e2" and old else old)
     args.experiments = list(args.experiments or ORDER)
-    args.e2_scenarios = list(args.e2_scenarios or SCENARIOS)
+    args.e2_scenarios = list(args.e2_scenarios or (("E2-S1", "E2-S2") if args.reuse_e2 else ("E2-S3",)))
     args.experiments = [name for name in ORDER if name in args.experiments]
     args.e2_scenarios = [name for name in SCENARIOS if name in args.e2_scenarios]
     inputs = resolve_inputs(args.mode, args.experiments)
@@ -526,7 +528,7 @@ def main():
     parser.add_argument("--detector", choices=DETECTORS, help="Override the default detector for E3 only.")
     parser.add_argument("--retain-c0-alpha", action="store_true", default=None)
     parser.add_argument("--reuse-e2", type=Path, help="Reuse an audited E2-S1 result directory.")
-    parser.add_argument("--e2-run", type=Path, help="Verified retained E2-S1 alpha for E3.")
+    parser.add_argument("--e2-run", type=Path, help="Verified retained E2-S1 or E2-S3 alpha for E3.")
     parser.add_argument("--resume", nargs="?", const="latest", metavar="RUN_DIR")
     parser.add_argument("--output-root", type=Path, default=ROOT / "results/benchmark")
     parser.add_argument("--warmup", type=int)
