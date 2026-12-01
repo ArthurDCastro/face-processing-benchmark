@@ -70,8 +70,8 @@ def analyze(rows, experiment, strata=(), visual_metric=None, *, performance=Fals
     grouped = defaultdict(list)
     failures = []
     for row in rows:
-        if experiment == "e3" and row["condition"] not in ("C0", "C2"):
-            raise ValueError("E3 analysis requires a run with only the original and cropped conditions")
+        if experiment == "e3" and row["condition"] not in ("C0", "C1", "C2"):
+            raise ValueError("E3 analysis received an unknown condition")
         if experiment == "e1" and row["strategy"] != "cropping":
             continue
         if experiment == "e2":
@@ -106,7 +106,8 @@ def analyze(rows, experiment, strata=(), visual_metric=None, *, performance=Fals
             if metric not in treatments[0] or (controls and metric not in controls[0]):
                 continue
             observations = list(paired(controls, treatments, metric, join))
-            entry["metrics"][metric] = describe(observations, bootstrap=boot if metric == primary else False)
+            with_ci = metric == primary or (experiment == "e3" and metric == "iou_full")
+            entry["metrics"][metric] = describe(observations, bootstrap=boot if with_ci else False)
             if not performance and metric == (visual_metric or primary):
                 if experiment == "e3":
                     deltas = [{"image_id": image, "status": status, "delta": value}

@@ -23,7 +23,7 @@ from face_processing_benchmark.methods.alignment.cropping import CroppingAligner
 from face_processing_benchmark.methods.segmentation.classical import refinement
 
 ROOT = Path(__file__).resolve().parents[1]
-BOX = (4, 4, 9, 9)
+BOX = (8, 8, 8, 8)
 ALIGNERS = {"C2": CroppingAligner()}
 
 
@@ -151,6 +151,8 @@ def test_e2_retained_alpha_is_reused_and_resume_skips_valid_groups(monkeypatch, 
     with (output / "per_image_condition.csv").open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 4
+    assert {(row["output_width"], row["output_height"]) for row in rows
+            if row["condition"] == "C2"} == {("20", "20")}
     assert sum(bool(row["c0_source"]) for row in rows) == 2
     assert len({row["shared_mask_id"] for row in rows}) == 2
     audit = importlib.import_module("validate_benchmark")
@@ -242,6 +244,7 @@ def test_profile_and_crop_reuse(monkeypatch, tmp_path, mocked_preparation):
     assert detect.call_count == 1
     assert len(supplied_inputs) == 2
     np.testing.assert_array_equal(*supplied_inputs)
+    np.testing.assert_array_equal(supplied_inputs[0], image[4:24, 2:22])
     with (prepared / "per_image_condition.csv").open() as stream:
         assert {row["condition"] for row in csv.DictReader(stream)} == {"C0", "C2"}
     assert (prepared / "preparation_profile.csv").is_file()

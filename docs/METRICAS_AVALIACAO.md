@@ -214,5 +214,11 @@ configurações pelo identificador da foto. No E3, C2 é comparado
 com C0 dentro da mesma configuração, na região comum e na imagem
 completa quando disponíveis. Os deltas usam direita menos esquerda. O
 indicador principal é o erro normalizado no E1, IoU no E2 e IoU na região
-comum no E3. O plano usa estatística descritiva e intervalos, sem
-testes formais de hipótese ou p-valores.
+comum no E3. O E3 também apresenta IC de 95% para a diferença de IoU no
+domínio completo de cada condição, em painel separado no relatório. O
+plano usa estatística descritiva e intervalos, sem testes formais de
+hipótese ou p-valores.
+
+Os denominadores usados nas figuras de qualidade × desempenho e o
+tratamento dos tempos de referência de C0 estão documentados no
+[relatório científico](RELATORIO_CIENTIFICO.md).

@@ -1,4 +1,4 @@
-"""Face alignment by the largest source-aspect-ratio crop."""
+"""Face alignment by cropping around a target position."""
 
 from dataclasses import dataclass
 from math import ceil, floor, gcd, inf, isfinite, nextafter
@@ -14,6 +14,7 @@ from face_processing_benchmark.core.types import FaceBox, ImageAlignmentResult
 @dataclass(frozen=True)
 class CroppingConfig:
     target_center_fraction_xy: tuple[float, float] = (0.5, 0.5)
+    target_face_height_fraction: float | None = None
 
     def __post_init__(self) -> None:
         if len(self.target_center_fraction_xy) != 2 or any(
@@ -21,6 +22,9 @@ class CroppingConfig:
             for value in self.target_center_fraction_xy
         ):
             raise ValueError("Expected two target center fractions strictly inside (0, 1)")
+        ratio = self.target_face_height_fraction
+        if ratio is not None and (type(ratio) not in (int, float) or not 0 < ratio < 1):
+            raise ValueError("Expected a target face height fraction strictly inside (0, 1)")
 
     @classmethod
     def from_yaml(cls, path: Path) -> "CroppingConfig":
@@ -89,6 +93,30 @@ class CroppingAligner:
 
         center_x, center_y = x + box_width / 2, y + box_height / 2
         target_x, target_y = self.config.target_center_fraction_xy
+        ratio = self.config.target_face_height_fraction
+        if ratio is None:
+            crop_width, crop_height = self._largest_crop_size(width, height, center_x, center_y)
+        else:
+            ideal_height = box_height / ratio
+            crop_height = round(ideal_height)
+            crop_width = round(ideal_height * (width / height))
+        left = _crop_origin(center_x, target_x, crop_width, width, x, box_width)
+        top = _crop_origin(center_y, target_y, crop_height, height, y, box_height)
+        right, bottom = left + crop_width, top + crop_height
+
+        return CroppingResult(
+            image=image[top:bottom, left:right].copy(),
+            matrix=np.array([[1, 0, -left], [0, 1, -top]], dtype=np.float64),
+            valid_mask=np.ones((crop_height, crop_width), dtype=bool),
+            transformed_face_box=(x - left, y - top, box_width, box_height),
+            crop_bounds_xyxy=(left, top, right, bottom),
+            retained_area_ratio=(crop_width * crop_height) / (width * height),
+        )
+
+    def _largest_crop_size(
+        self, width: int, height: int, center_x: float, center_y: float,
+    ) -> tuple[int, int]:
+        target_x, target_y = self.config.target_center_fraction_xy
         divisor = gcd(width, height)
         unit_width, unit_height = width // divisor, height // divisor
 
@@ -106,19 +134,7 @@ class CroppingAligner:
         if multiple < 1:
             raise ValueError("No positive crop fits the source aspect ratio at this target")
 
-        crop_width, crop_height = multiple * unit_width, multiple * unit_height
-        left = _crop_origin(center_x, target_x, crop_width, width, x, box_width)
-        top = _crop_origin(center_y, target_y, crop_height, height, y, box_height)
-        right, bottom = left + crop_width, top + crop_height
-
-        return CroppingResult(
-            image=image[top:bottom, left:right].copy(),
-            matrix=np.array([[1, 0, -left], [0, 1, -top]], dtype=np.float64),
-            valid_mask=np.ones((crop_height, crop_width), dtype=bool),
-            transformed_face_box=(x - left, y - top, box_width, box_height),
-            crop_bounds_xyxy=(left, top, right, bottom),
-            retained_area_ratio=(crop_width * crop_height) / (width * height),
-        )
+        return multiple * unit_width, multiple * unit_height
 
 
 def _crop_origin(
@@ -130,5 +146,5 @@ def _crop_origin(
     ideal = center - target * crop_size
     origin = min(max(round(ideal), lower), upper)
     if lower > upper or abs(origin - ideal) > 0.5 + 1e-9:
-        raise ValueError("The largest crop at this target cannot contain the face box")
+        raise ValueError("The crop at this target cannot contain the face box within the image")
     return origin

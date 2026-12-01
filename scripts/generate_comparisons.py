@@ -148,8 +148,9 @@ def restore_config(current, saved):
 
 
 class Comparisons:
-    def __init__(self, path, experiment):
+    def __init__(self, path, experiment, *, recorded_only=False):
         self.path = path
+        self.recorded_only = recorded_only
         self.config = json.loads((path / "config.json").read_text())
         self.experiment = ("e1" if self.config.get("dataset") == "lfw" else
                            "e3" if self.config.get("experiment_id") == "e3_preprocessing_effect" else "e2")
@@ -167,7 +168,7 @@ class Comparisons:
         self.engine = None
         self.refiner = None
         if self.experiment == "e1":
-            path = ROOT / self.spec["sampling"]["manifest"]
+            path = ROOT / self.config.get("manifest", self.spec["sampling"]["manifest"])
             self.check_manifest(path)
             variants = read_csv(path)
             self.variants = {row["sample_id"]: row for row in variants}
@@ -178,7 +179,7 @@ class Comparisons:
             self.check_manifest(path)
             self.sources = {key: (source, matte) for key, source, matte in read_samples(path)}
             if self.experiment == "e3":
-                self.rows = [row for row in read_csv(self.path / "per_image_condition.csv") if row["condition"] in ("C0", "C2")]
+                self.rows = [row for row in read_csv(self.path / "per_image_condition.csv") if row["condition"] in ("C0", "C1", "C2")]
                 self.transforms = {(row["image_id"], row["condition"]): row
                                    for row in read_csv(self.path / "transformations.csv")}
             else:
@@ -200,6 +201,8 @@ class Comparisons:
         if relative:
             aligned = read_rgb(artifact(self.path, relative))
             label = "Recorded alignment"
+        elif self.recorded_only:
+            raise NoSelection("No recorded alignment")
         else:
             name = row["detector"]
             if name != self.active:
@@ -316,6 +319,8 @@ class Comparisons:
                     raise ValueError(f"Retained alpha checksum changed: {path.name}")
                 alpha = np.load(path, allow_pickle=False)
                 label = "Recorded alpha"
+            elif self.recorded_only:
+                raise NoSelection("No recorded alpha")
             else:
                 if base is None:
                     base = self.base_prediction(row, image)
@@ -332,9 +337,15 @@ class Comparisons:
                 label = "Recreated alpha"
             if alpha.shape != image.shape[:2] or not np.all((alpha >= 0) & (alpha <= 1)):
                 raise ValueError("Invalid comparison alpha")
+            foreground = cutout(image, alpha)
             panels.extend(((label, gray(alpha)), ("Reference alpha", gray(truth)),
-                           ("Cutout", cutout(image, alpha))))
-            yield category, row, panels
+                           ("Cutout", foreground)))
+            yield category, row, panels, {
+                "source": original,
+                "alpha_predicted": alpha,
+                "alpha_reference": truth,
+                "cutout": foreground,
+            }
 
     def generate(self, selected):
         def key(entry):
@@ -346,7 +357,7 @@ class Comparisons:
             original = read_rgb(raw_file(self.dataset_root.resolve(), self.dataset, source))
             if self.experiment == "e1":
                 for category, row in entries:
-                    yield category, row, self.e1_panels(row, original)
+                    yield category, row, self.e1_panels(row, original), {"source": original}
             else:
                 reference = read_reference(
                     raw_file(self.dataset_root.resolve(), self.dataset, matte), original.shape[:2]
@@ -428,8 +439,14 @@ def generate(args, path, experiment, output):
     output.mkdir(parents=True, exist_ok=True)
     if analysis is not None:
         write_json(output / "selection.json", analysis)
+    jobs = write_panels(comparison, selected, output, metric, all_methods=args.all_methods)
+    print(f"Generated {jobs} comparison panels: {output}")
+    return output
+
+
+def write_panels(comparison, selected, output, metric, *, all_methods=False, separate=False):
     jobs = 0
-    for category, row, panels in comparison.generate(selected):
+    for category, row, panels, assets in comparison.generate(selected):
         key = fingerprint((category, row["image_id"], row.get("sample_id"), group(row), row.get("selection_id")))[:18]
         metric_label = row.get("selection_metric", metric)
         value = row.get("selection_value", row.get(metric) or "n/a")
@@ -438,7 +455,7 @@ def generate(args, path, experiment, output):
         title = (f"{category} | {row['image_id']} | {' / '.join(group(row))} | "
                  f"{metric_label}={value}{comparison_side}")
         directory = output / category
-        if args.all_methods:
+        if all_methods:
             method, condition = group(row)
             if any(not re.fullmatch(r"[A-Za-z0-9_-]+", part)
                    for part in (method, condition) if part):
@@ -450,9 +467,18 @@ def generate(args, path, experiment, output):
         dest = directory / f"{key}.png"
         if not cv2.imwrite(str(dest), cv2.cvtColor(panel(panels, title), cv2.COLOR_RGB2BGR)):
             raise OSError(f"Could not write {dest}")
+        if separate:
+            for name, array in assets.items():
+                asset = directory / f"{key}_{name}.png"
+                if array.ndim == 2:
+                    alpha = np.asarray(array, dtype=np.float32)
+                    pixels = np.rint(np.clip(alpha, 0, 1) * 65535).astype(np.uint16)
+                else:
+                    pixels = cv2.cvtColor(array, cv2.COLOR_RGB2BGR)
+                if not cv2.imwrite(str(asset), pixels):
+                    raise OSError(f"Could not write {asset}")
         jobs += 1
-    print(f"Generated {jobs} comparison panels: {output}")
-    return output
+    return jobs
 
 
 def parse_args():

@@ -92,3 +92,87 @@ casos selecionar em cada extremo, e `--path` busca uma foto específica.
 - [Métodos](docs/METODOS_SELECIONADOS.md) e [métricas](docs/METRICAS_AVALIACAO.md)
 - [Datasets](docs/DATASETS_SELECIONADOS.md) e [licenças](docs/LICENSES_AND_ATTRIBUTIONS.md)
 - [Etapas do projeto](ETAPAS.md)
+
+## Relatório científico de E1, E2 e E3
+
+Na raiz do repositório, aponte o gerador para uma execução já exportada de
+`run_all.py` ou para o diretório de uma etapa individual.
+
+```bash
+python -m pip install -e '.[analysis]'
+python scripts/generate_scientific_results.py \
+  --run-dir results/benchmark/ppm100/RUN_ID \
+  --experiments e1 e2 e3 --examples 3
+```
+
+Para analisar apenas E3 e indicar um E2 de outra execução:
+
+```bash
+python scripts/generate_scientific_results.py \
+  --run-dir caminho/para/e3 --experiments e3 \
+  --e2-run caminho/para/e2-s3 --examples 3 --output analysis
+```
+
+O destino padrão é `RUN_DIR/analysis`. As tabelas ficam em `tables/`, os
+gráficos vetoriais em PDF e suas versões PNG em `figures/` e as seleções e os
+painéis disponíveis em `examples/`. `summary.json` registra fontes e SHA-256,
+contagens, falhas, indisponibilidades, estatísticas pareadas e a recuperação
+de C0.
+
+Cada `eN_qualidade_desempenho` tem três painéis com eixo de tempo
+logarítmico compartilhado. E1 mostra taxa de sucesso, erro em pixels e
+erro normalizado por tempo médio por variante válida. E2 e E3 mostram
+IoU, Dice e BF1 por tempo médio total por imagem. As linhas ligam as
+versões com e sem CFM em E2 e as condições C0 e C2 em E3.
+
+- **LaTeX.** Cada tabela é um documento independente. Compile a partir de
+  `analysis/tables/` com `pdflatex e1.tex`, `pdflatex e2.tex` ou
+  `pdflatex e3.tex`. Os documentos usam `fontenc`, `booktabs`, `multirow`,
+  `makecell`, `graphicx` e `hyperref`. `--check-latex` usa pdfLaTeX ou
+  Tectonic disponível no `PATH`. Para inserir os gráficos no LaTeX, use
+  os PDFs vetoriais com `\includegraphics` do pacote `graphicx`. Edite o layout em `tables/eN.tex`. Nas próximas gerações, os valores
+  e links são atualizados em `tables/data/eN.tex`. Os links relativos apontam
+  para cópias verificadas dos CSVs em `tables/data/sources/`. Preserve o diretório
+  `data/` junto do PDF ao distribuir a tabela.
+- **Tempos.** Os totais somam os tempos disponíveis das entradas válidas. As
+  médias usam as entradas válidas com tempo registrado. Em E1, cada foto
+  conta uma vez na coluna de fotos, e cada variante sintética válida contribui
+  com sua própria medição. A taxa de sucesso normalizado usa as variantes
+  registradas quando o limiar está habilitado. E2 usa a visão de qualidade
+  de E2-S1 ou E2-S3, com uma linha por imagem e configuração. Em E2-S3 essa
+  visão contém a primeira repetição. E3 usa `pipeline_ms`, que inclui
+  pré-processamento e segmentação. O gráfico de E3 usa escala logarítmica e
+  identifica tempos do E2 medidos sob outro regime como referência, quando
+  houver equivalência de configuração. O JSON também fornece tempos de inferência
+  quando medidos e os denominadores de cada resumo.
+- **C0 em E3.** O relatório verifica a identidade registrada dos dados,
+  incluindo o manifesto e a assinatura de caminhos, tamanhos e datas dos
+  arquivos de entrada, além dos metadados de imagem, configuração, parâmetros
+  e checkpoint. Os tempos exigem compatibilidade adicional de ambiente e
+  paralelismo. Métricas recuperadas do E2 entram no domínio completo. O
+  gráfico pareado mostra em painéis separados a região comum e o domínio
+  completo de cada condição, com IC de 95% por bootstrap de fotos. Cada painel
+  usa somente pares válidos no respectivo domínio. Condições ausentes, como C1
+  nas execuções que exportam apenas C0 e C2, aparecem como indisponíveis.
+- **Exemplos.** Para cada método/configuração e condição, a seleção registra
+  até `n` fotos em cada categoria. Usa erro normalizado para E1 e IoU no domínio
+  completo para E2/E3. Uma foto pode aparecer em categorias diferentes.
+  Depois da seleção, o gerador usa os alinhamentos e alfas gravados ou recria
+  os que faltarem, executando apenas os detectores e segmentadores necessários
+  para os exemplos selecionados. A recriação usa as dependências dos métodos e
+  os checkpoints da execução. Além da montagem, E2 e E3 exportam a foto
+  original, os alfas previsto e de referência em PNG de 16 bits e o cutout
+  em PNG. E1 exporta a montagem e a foto original. Se um painel falhar, a
+  seleção e o motivo ficam registrados em `summary.json`. Use `--recorded-only`
+  para montar painéis sem inferência ou `--examples 0` para pular os exemplos.
+- **Logs.** O gerador mostra progresso no terminal. Use `-v` para ver
+  cada exemplo e os motivos das falhas.
+
+Veja a [documentação do relatório científico](docs/RELATORIO_CIENTIFICO.md)
+para a lista de figuras e os critérios de recuperação de C0.
+
+Teste com CSVs sintéticos, sem executar os modelos:
+
+```bash
+python -m pytest -q tests/test_scientific_results.py tests/test_generate_comparisons.py
+```

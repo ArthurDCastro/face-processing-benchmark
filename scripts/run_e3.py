@@ -425,10 +425,16 @@ def run(args):
     evidence = detector_settings.get("selection_evidence") if selection == "selected_by_e1" else None
     if selection not in ("fixed", "provisional", "selected_by_e1") or (selection == "selected_by_e1" and not evidence):
         raise ValueError("Record the E1 evidence before marking a detector as selected by E1")
+    crop_settings = experiment["conditions"]["C2"]
+    face_height_fraction = crop_settings.get("target_face_height_fraction")
+    expected_crop_rule = (
+        "largest_centered_source_aspect_ratio_containing_face"
+        if face_height_fraction is None
+        else "target_face_height_source_aspect_ratio_containing_face"
+    )
     if (
         tuple(experiment["conditions"]) != CONDITIONS
-        or experiment["conditions"]["C2"]["crop_rule"]
-        != "largest_centered_source_aspect_ratio_containing_face"
+        or crop_settings["crop_rule"] != expected_crop_rule
         or experiment["reference_geometry"]["alpha_interpolation"] != "exact_crop"
         or experiment["evaluation"]["common_region_mapping"] != "crop_bounds_in_source"
         or experiment["evaluation"]["paired_failure_policy"]
@@ -437,7 +443,7 @@ def run(args):
         raise ValueError("Unsupported configured E3 geometry or evaluation policy")
     target = tuple(preprocessing["target_center_fraction_xy"])
     aligners = {
-        "C2": CroppingAligner(CroppingConfig(target)),
+        "C2": CroppingAligner(CroppingConfig(target, face_height_fraction)),
     }
     threshold = common["policies"]["segmentation"]["binary_threshold"]
     tolerance = common["policies"]["segmentation"]["metrics"]["boundary_f1"]["tolerance"]

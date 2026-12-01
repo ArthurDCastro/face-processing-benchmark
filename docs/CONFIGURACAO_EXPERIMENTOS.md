@@ -429,7 +429,8 @@ para escolher outra coluna, por exemplo `--metric iou_full` no E3, ou
 O script reutiliza PNGs do E1 e alfas retidos do E2 quando disponíveis.
 Quando faltarem, recria apenas as predições selecionadas e identifica a
 recriação na prancha. O título mantém a métrica original registrada.
-A geração visual do E3 trabalha somente em C2. Por padrão a saída
+A geração visual do E3 prioriza C2 na seleção automática. C0 também pode
+ser solicitado explicitamente quando houver dados válidos. Por padrão a saída
 vai para um novo diretório `comparisons-*/` dentro da execução. Sem
 `--run-dir`, usa o `run_all` mais recente entre os três modos.
 
@@ -457,6 +458,13 @@ existirem. O desempate usa `image_id` e, no E1, `sample_id`. O E3
 seleciona diferenças C2−C0 do IoU na região comum. As pranchas
 geradas a partir da seleção ficam locais para revisão de integridade,
 legibilidade e [direitos de reprodução](LICENSES_AND_ATTRIBUTIONS.md).
+
+### Relatório científico consolidado
+
+Use `scripts/generate_scientific_results.py` para gerar as tabelas LaTeX,
+figuras, seleções e painéis a partir dos CSVs exportados. O comando,
+as opções e o formato das saídas estão na
+[documentação do relatório científico](RELATORIO_CIENTIFICO.md).
 
 ### Congelamento e execução final
 

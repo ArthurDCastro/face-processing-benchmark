@@ -17,7 +17,7 @@ preprocessing:
     selection_experiment_id: e1_centering
     fixed_across_images_and_methods: true
     record_version_parameters_and_failures: true
-  target_center_fraction_xy: [0.5, 0.5]
+  target_center_fraction_xy: [0.50, 0.40]
   same_transform_for_all_segmenters: true
   # The protocol uses predicted boxes. The methods document also proposes a
   # reference-box control, which requires independent annotations and a protocol.
@@ -28,8 +28,9 @@ conditions:
   C2:
     geometry: center_crop
     preserve_source_aspect_ratio: true
-    objective: largest_valid_region
-    crop_rule: largest_centered_source_aspect_ratio_containing_face
+    objective: target_face_height_fraction
+    crop_rule: target_face_height_source_aspect_ratio_containing_face
+    target_face_height_fraction: 0.40
 reference_geometry:
   apply_corresponding_image_transform: true
   alpha_interpolation: exact_crop
