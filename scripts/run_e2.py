@@ -319,16 +319,21 @@ def image_records(
 
 
 
-PHOTO_PARALLEL_METHODS = frozenset(("grabcut", "birefnet_portrait"))
+def available_ram_mib():
+    with Path("/proc/meminfo").open() as meminfo:
+        for line in meminfo:
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    raise ValueError("MemAvailable is missing from /proc/meminfo")
 
 
 def configured_photo_workers(args, name, performance):
-    if getattr(args, "scenario", "E2-S1") == "E2-S2" or name not in PHOTO_PARALLEL_METHODS:
+    if getattr(args, "scenario", "E2-S1") == "E2-S2" or name != "grabcut":
         return 1
     return (performance["threads"] if performance else getattr(args, "threads", None)) or 1
 
 
-def concurrent_image_records(workers, evaluate, pending, performance, overhead):
+def concurrent_image_records(workers, evaluate, pending, performance, overhead, *, can_overlap=None):
     """Keep at most one future per lane and write results from the caller."""
     if performance and performance["warmups"]:
         first = next(pending, None)
@@ -342,18 +347,22 @@ def concurrent_image_records(workers, evaluate, pending, performance, overhead):
         counters = Counter()
         return list(evaluate(index, sample, performance, counters)), counters
 
+    def collect(future):
+        records, counters = future.result()
+        overhead.update(counters)
+        yield from records
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
         active = deque()
         for index, sample in pending:
+            while active and (
+                len(active) == workers or can_overlap is not None and not can_overlap()
+            ):
+                yield from collect(active.popleft())
             active.append(pool.submit(run, index, sample))
-            if len(active) == workers:
-                records, counters = active.popleft().result()
-                overhead.update(counters)
-                yield from records
         for future in active:
-            records, counters = future.result()
-            overhead.update(counters)
-            yield from records
+            yield from collect(future)
+
 
 def paired_deltas(rows: list[dict], *, performance: bool = False):
     initial = next((row for row in rows if row["output_semantics"] == "binary_mask"), None)
@@ -540,9 +549,12 @@ def execute(
             "summary": experiment["outputs"]["summary"],
         },
     }
-    parallel_classics = identity["scenario"] != "E2-S2" and {"grabcut", "mbs"} <= grouped.keys()
-    identity["parallel_classics"] = parallel_classics
-    identity["photo_workers"] = {name: configured_photo_workers(args, name, performance) for name in grouped}
+    method_slots = min(getattr(args, "threads", None) or common["execution"]["threads"], 3)
+    isolated_methods = identity["scenario"] != "E2-S2" and len(grouped) > 1
+    identity["method_workers"] = method_slots if isolated_methods else 1
+    identity["photo_workers"] = {
+        name: configured_photo_workers(args, name, performance) for name in grouped
+    }
     if identity["scenario"] == "E2-S3":
         identity["output_files"].update(
             quality=experiment["outputs"]["per_sample"]["file"],
@@ -572,7 +584,7 @@ def execute(
             name: configs for name, configs in grouped.items()
             if len(pending[name]) < len(samples) * repeats
         }
-        threads = common["execution"]["threads"] if performance is None else performance["threads"]
+        threads = performance["threads"] if identity["scenario"] == "E2-S2" else 1
         cv2.setNumThreads(threads)
 
         def register_refiner(error, elapsed, params):
@@ -590,25 +602,27 @@ def execute(
                     index * len(samples), len(grouped) * len(samples))
 
         try:
-            if parallel_classics and remaining:
-                log.logger.info("Two method slots | Next pending method starts when a slot is released")
+            if isolated_methods and remaining:
+                log.logger.info("Method slots | %d | BiRefNet starts after all other methods finish", method_slots)
+                reserve = getattr(args, "min_available_ram_mib", None)
                 method_order = ("grabcut", "mbs", "modnet", "birefnet_portrait")
                 indices = {name: index for index, name in enumerate(grouped)}
                 run_method_workers(
                     method_worker,
                     {name: method_args(indices[name], name) for name in method_order if name in remaining},
-                    store, log, register_refiner,
+                    store, log, register_refiner, slots=method_slots,
+                    can_overlap=(lambda: available_ram_mib() >= reserve) if reserve else None,
                     progress_base=sum(len({image for image, _ in pending[name]})
                                       for name in grouped),
                 )
-            sequential = {} if parallel_classics else remaining
+            sequential = {} if isolated_methods else remaining
             refiner = refiner_error = None
             if any(cfg.refined for configs in sequential.values() for cfg in configs):
                 refiner, refiner_error, elapsed, params = load_refiner(
                     args, sequential, paths["methods"], log,
                 )
                 register_refiner(refiner_error, elapsed, params)
-            for index, name in enumerate(grouped):
+            for index, name in sorted(enumerate(grouped), key=lambda item: item[1] == "birefnet_portrait"):
                 if name in sequential:
                     run_group(method_args(index, name), refiner, refiner_error, log, store)
         finally:
@@ -634,17 +648,9 @@ def execute(
 def run_group(job, refiner, refiner_error, log, store):
     (args, name, configs, registry, methods_path, seed, samples, dataset, dataset_root,
      threshold, tolerance, performance, done, retain_dir, offset, total) = job
-    workers = configured_photo_workers(args, name, performance)
-    previous_threads = cv2.getNumThreads()
-    if workers > 1 and previous_threads != 1:
-        cv2.setNumThreads(1)
-    try:
-        run_method(args, name, configs, registry, methods_path, seed, samples, dataset,
-                   dataset_root, threshold, tolerance, refiner, refiner_error, log,
-                   performance, done, store, retain_dir, overall_offset=offset, overall_total=total)
-    finally:
-        if workers > 1 and previous_threads != 1:
-            cv2.setNumThreads(previous_threads)
+    run_method(args, name, configs, registry, methods_path, seed, samples, dataset,
+               dataset_root, threshold, tolerance, refiner, refiner_error, log,
+               performance, done, store, retain_dir, overall_offset=offset, overall_total=total)
 
 
 def method_worker(connection, *job):
@@ -655,8 +661,7 @@ def method_worker(connection, *job):
     transport_lock = Lock()
     logger.addHandler(Relay(connection, transport_lock))
     log = RunLog(logger)
-    performance = job[11]
-    cv2.setNumThreads(1 if name in ("grabcut", "mbs") or performance is None else performance["threads"])
+    cv2.setNumThreads(1)
     try:
         refiner, error, elapsed, params = load_refiner(args, {name: configs}, methods_path, log)
         if any(cfg.refined for cfg in configs):
@@ -708,7 +713,6 @@ def run_method(
     args, name, configurations, registry, methods_path, seed, samples, dataset, dataset_root,
     threshold, tolerance, refiner, refiner_error, log, performance, done, store, retain_dir, *, overall_offset, overall_total,
 ):
-    workers = configured_photo_workers(args, name, performance)
     load_error = checkpoint_id = fallback = segmenter = None
     parameters = None
     log.loading(METHOD_NAMES[name])
@@ -719,7 +723,7 @@ def run_method(
         if name in ("modnet", "birefnet_portrait"):
             import torch
 
-            torch.set_num_threads(performance["threads"] if performance and workers == 1 else 1)
+            torch.set_num_threads(performance["threads"] if performance and args.scenario == "E2-S2" else 1)
             if performance:
                 config = replace(config, device=performance["device"])
         parameters = asdict(config)
@@ -774,15 +778,18 @@ def run_method(
             overhead=counters, first_index=first_index, sample_count=len(samples),
         )
 
+    workers = configured_photo_workers(args, name, performance)
     if workers > 1:
         log.logger.info("%s | Photo workers=%d | 1 native CPU thread each", METHOD_NAMES[name], workers)
         repetitions = performance["repetitions"] if performance else 1
         pending = ((index, sample) for index, sample in enumerate(samples, 1)
                    if any((sample[0], rep) not in done for rep in range(1, repetitions + 1)))
+        reserve = getattr(args, "min_available_ram_mib", None)
         rows_by_photo = concurrent_image_records(
             workers, lambda index, sample, execution, counters: records(
                 [sample], execution, counters, first_index=index,
             ), pending, performance, overhead,
+            can_overlap=(lambda: available_ram_mib() >= reserve) if reserve else None,
         )
     else:
         rows_by_photo = records(samples, performance, overhead)
@@ -943,7 +950,9 @@ def main() -> int:
     parser.add_argument("--resume", type=Path, help="Resume a run with the same options and inputs.")
     parser.add_argument("--warmup", type=int, help="E2-S2 untimed runs per method and session.")
     parser.add_argument("--repetitions", type=int, help="E2-S2 repetitions per image.")
-    parser.add_argument("--threads", type=int, help="Photo lanes for GrabCut and BiRefNet in S1/S3; native timing threads in S2.")
+    parser.add_argument("--threads", type=int, help="Concurrent methods (up to 3) and GrabCut photos in S1/S3; native timing threads in S2.")
+    parser.add_argument("--min-available-ram-mib", type=int,
+                        help="Minimum system RAM available before starting an overlapping method or GrabCut photo in E2-S1/S3.")
     parser.add_argument("--device", choices=("cpu", "cuda"), help="E2-S2 timing device.")
     parser.add_argument("--log-level", type=str.upper, choices=LEVELS, default="INFO")
     parser.add_argument(

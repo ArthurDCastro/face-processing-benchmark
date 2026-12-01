@@ -366,35 +366,26 @@ def test_baseline_accepts_unrelated_source_changes_with_matching_c0_provenance(m
         baseline.Baseline(tmp_path, {"environment": dict(changed, c0_source_sha256="different")})
 
 
-def test_parallel_photos_overlap_and_release_only_after_persisting(monkeypatch):
-    from threading import Event
+def test_models_overlap_on_one_photo_and_persist_before_next(monkeypatch):
+    from contextlib import nullcontext
+    from threading import Barrier
 
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     cli = importlib.import_module("run_e3")
-    first = Event()
-    second = Event()
-    jobs = iter([
-        ((1, ("one", "one.png", "one-matte.png")), {}, None),
-        ((2, ("two", "two.png", "two-matte.png")), {}, None),
-    ])
-    window = Mock()
-
-    def take(**_):
-        job = next(jobs, None)
-        if job is not None and job[0][0] == 2:
-            assert first.wait(timeout=5)
-        return job
-
-    window.take.side_effect = take
+    groups = {"grabcut": (), "birefnet_portrait": ()}
+    samples = [("one", "", ""), ("two", "", "")]
+    barrier = Barrier(2)
     saved = set()
+    discarded = set()
+
+    def window(*args, **kwargs):
+        for index, sample in enumerate(samples, 1):
+            if index == 2:
+                assert "one" in discarded
+            yield (index, sample), {}, None
 
     def evaluate(index, sample, overall, count, name, *args, **kwargs):
-        if (sample[0], name) == ("one", "mbs"):
-            first.set()
-            assert second.wait(timeout=5)
-        if (sample[0], name) == ("two", "grabcut"):
-            second.set()
-            assert first.wait(timeout=5)
+        barrier.wait(timeout=5)
         return name, sample[0], [], {}
 
     def persist(result, store, log):
@@ -402,43 +393,22 @@ def test_parallel_photos_overlap_and_release_only_after_persisting(monkeypatch):
 
     def discard(images):
         for image in images:
-            assert {("grabcut", image), ("mbs", image)} <= saved
+            assert {(name, image) for name in groups} <= saved
+            discarded.add(image)
 
+    monkeypatch.setattr(cli, "preparation_process", lambda *args: nullcontext((None, None)))
+    monkeypatch.setattr(cli, "receive", lambda _: ("detector", ({}, 0, None, {"pid": 1})))
+    monkeypatch.setattr(cli, "prepared_window", window)
+    monkeypatch.setattr(cli, "load_engine", lambda *args: (None, None, {}, [{}]))
     monkeypatch.setattr(cli, "run_photo_method", evaluate)
     monkeypatch.setattr(cli, "persist_photo_method", persist)
     monkeypatch.setattr(cli, "processing_memory", lambda _: {})
-    groups = {"grabcut": (), "mbs": ()}
-    engines = {name: (None, None, {}, [{}]) for name in groups}
-    from collections import Counter
-    prepared = Mock(discard=discard)
-    cli.process_parallel_photos(window, {"photo_workers": 2}, [None, None], groups,
-                                {name: set() for name in groups}, engines, None, Mock(), None,
-                                None, Mock(), None, prepared, Counter(), Counter())
-    assert window.release.call_count == 2
-
-
-def test_parallel_photos_can_enter_the_same_grabcut_or_birefnet(monkeypatch):
-    from collections import Counter
-    from threading import Barrier
-
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    cli = importlib.import_module("run_e3")
-    for method in ("grabcut", "birefnet_portrait"):
-        barrier = Barrier(2)
-        jobs = iter([((i, (str(i), "", "")), {}, None) for i in (1, 2)])
-        window = Mock()
-        window.take.side_effect = lambda **_: next(jobs, None)
-
-        def evaluate(index, sample, overall, count, name, *args, **kwargs):
-            barrier.wait(timeout=5)
-            return name, sample[0], [], {}
-
-        monkeypatch.setattr(cli, "run_photo_method", evaluate)
-        monkeypatch.setattr(cli, "persist_photo_method", Mock())
-        monkeypatch.setattr(cli, "processing_memory", lambda _: {})
-        cli.process_parallel_photos(
-            window, {"photo_workers": 2}, [None, None], {method: ()}, {method: set()},
-            {method: (None, None, {}, [{}])}, None, Mock(), None, None, Mock(), None,
-            Mock(), Counter(), Counter(),
-        )
-        assert window.release.call_count == 2
+    store = Mock()
+    store.get.return_value = None
+    cli.process_queue(
+        Mock(), store, {"method_workers": 2, "queue_size": 1, "detector": {"method_id": "yunet"},
+                        "profile": False, "dataset": "test"},
+        samples, None, None, None, 0, groups, {name: set() for name in groups},
+        {}, None, Mock(discard=discard), None, None, None,
+    )
+    assert discarded == {"one", "two"}

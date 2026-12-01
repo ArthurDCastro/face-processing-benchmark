@@ -243,6 +243,9 @@ def stage_command(stage, script, args, inputs, state, output, saved_options=None
         options = ["--mode", inputs["mode"], "--all", "--scenario", stage.upper()]
         if stage in ("e2-s1", "e2-s3") and args.retain_c0_alpha:
             options.append("--retain-c0-alpha")
+        reserve = getattr(args, "min_available_ram_mib", None)
+        if stage in ("e2-s1", "e2-s3") and reserve is not None:
+            options.extend(("--min-available-ram-mib", str(reserve)))
         if stage == "e2-s1" and args.threads is not None:
             options.extend(("--threads", str(args.threads)))
         if stage in ("e2-s2", "e2-s3"):
@@ -677,6 +680,8 @@ def main():
     parser.add_argument("--warmup", type=int)
     parser.add_argument("--repetitions", type=int)
     parser.add_argument("--threads", type=int)
+    parser.add_argument("--min-available-ram-mib", type=int,
+                        help="Minimum system RAM available before E2 starts an overlapping method or GrabCut photo.")
     parser.add_argument("--log-level", type=str.upper, choices=LEVELS, default="INFO")
     try:
         return run(parser.parse_args())

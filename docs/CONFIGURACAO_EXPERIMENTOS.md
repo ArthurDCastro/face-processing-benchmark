@@ -306,7 +306,8 @@ python scripts/run_e2.py --scenario E2-S3 --limit 1
 
 O executor compartilha o manifesto e os métodos do E2-S1. Um processo
 prepara RGBs temporários em uma janela de até dez fotos. O processo
-principal aplica todos os segmentadores sequencialmente na foto atual.
+principal aplica até quatro segmentadores na foto atual, conforme `--threads N`,
+e aguarda todos antes de segmentar a próxima foto.
 O diário conserva a primeira detecção, as matrizes e os limites válidos
 por imagem. `--resume` exige as mesmas opções e o mesmo manifesto.
 
@@ -503,10 +504,11 @@ integral de uma rodada auditável com falhas ou comparações indisponíveis.
 Um processo dedicado detecta o rosto e prepara Cropping uma vez por
 foto. O RGB de C2 é armazenado temporariamente sem perdas em
 `prepared_rgb`. Depois do primeiro preenchimento da fila, o processo
-principal aplica as seis configurações da foto sequencialmente.
+principal distribui os métodos da foto entre até quatro threads. Cada
+método executa suas próprias configurações em sequência.
 MODNet e BiRefNet ficam carregados durante a rodada. Os temporários
 são removidos após registrar os resultados da foto no SQLite. A fila
-aceita de 1 a 10 fotos via `--queue-size`, com padrão 10. O processo
+aceita de 1 a 10 fotos via `--queue-size`, com padrão 1. O processo
 de preparação aguarda vagas de forma bloqueante.
 
 Para inspecionar a preparação e a inferência em uma foto:
@@ -526,22 +528,15 @@ avaliar o protocolo atual.
 
 ### Desempenho do E2
 
-Quando GrabCut e MBS estão selecionados no E2-S1 ou E2-S3, eles
-rodam em dois processos com uma thread de CPU cada. Cada processo
-reutiliza a máscara inicial do próprio método para o refinamento.
-O processo principal grava o diário e mantém até dois métodos
-ativos. GrabCut e MBS entram primeiro, seguidos de MODNet e BiRefNet
-Portrait. Quando qualquer método termina, a vaga liberada chama o
-próximo da fila. Assim, BiRefNet pode começar enquanto GrabCut
-ainda está ativo. Os neurais usam
-seus limites próprios do cenário e a sobreposição pode aumentar
-o consumo de RAM e VRAM. No E2-S1/S3, `--threads N` permite até N fotos
-simultâneas para GrabCut e BiRefNet, com uma thread nativa por foto
-e uma instância de cada modelo. MBS e MODNet preservam o agendamento
-anterior. No E2-S2, todos os métodos continuam sequenciais. A sobreposição dos clássicos reduz o tempo de parede
-potencial, e os tempos individuais podem refletir contenção de
-CPU e memória. E3 usa o limite de uma thread para os clássicos ao
-reutilizar C0 de uma rodada com essa configuração. No cálculo pareado, a máscara
+No E2-S1/S3, `--threads N` permite rodar até `min(N, 3)` métodos
+simultâneos entre GrabCut, MBS e MODNet, com um processo por método.
+O GrabCut processa até N fotos simultâneas, com uma thread nativa por foto. O BiRefNet começa após a conclusão
+dos demais métodos e processa as fotos em sequência. O processo
+principal grava o diário. Com `--min-available-ram-mib`, ele só
+abre outra vaga de método ou inicia outra foto simultânea do GrabCut
+se houver a quantidade solicitada de RAM disponível. No E2-S2, todos os métodos rodam sequencialmente.
+
+No cálculo pareado, a máscara
 binária, o contorno e a zona de tolerância da referência são
 compartilhados dentro do mesmo grupo e foto. As métricas alfa reutilizam
 um buffer para erro absoluto e quadrático. As definições das seis

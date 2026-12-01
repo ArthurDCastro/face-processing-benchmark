@@ -258,7 +258,7 @@ def test_parallel_classics_use_two_processes_and_parent_journal(cli, tmp_path):
     with journal(tmp_path, {}, resume=False) as store:
         cli.run_method_workers(synthetic_classical_worker, {
             "grabcut": ("grabcut", "mbs"), "mbs": ("mbs", "grabcut"),
-        }, store, log, Mock())
+        }, store, log, Mock(), slots=2)
         assert len({os.getpid(), store.get("grabcut"), store.get("mbs")}) == 3
         assert store.done("grabcut") == store.done("mbs") == {("photo", 1)}
     assert log.completed == 2
@@ -289,7 +289,7 @@ def test_real_classical_workers_write_synthetic_quality_rows(cli, tmp_path):
                    tmp_path, 0.5, {}, None, set(), None, index * len(samples), 2 * len(samples))
             for index, (name, group) in enumerate(configs.items())}
     with journal(tmp_path, {}, resume=False) as store:
-        cli.run_method_workers(cli.method_worker, jobs, store, log, Mock())
+        cli.run_method_workers(cli.method_worker, jobs, store, log, Mock(), slots=2)
         results = [row for batch in store.batches() for row in batch]
         assert len(results) == 6
         assert {row["configuration_id"] for row in results} == configs.keys()
@@ -315,30 +315,55 @@ def synthetic_staggered_worker(connection, name, wait_for):
     connection.close()
 
 
-def test_neural_workers_reuse_either_slot_without_waiting_for_grabcut(cli, tmp_path):
+@pytest.mark.parametrize("slots", [2, 3])
+def test_birefnet_waits_for_all_other_workers(cli, tmp_path, slots):
     from types import SimpleNamespace
     from _e2_results import journal
 
     log = SimpleNamespace(logger=Mock(), completed=0, failures=0, active=None)
     with journal(tmp_path, {}, resume=False) as store:
+        def check_worker_start(_message, name, _pid):
+            if name == "birefnet_portrait":
+                assert all(store.get(f"{other}:finished") for other in ("grabcut", "mbs", "modnet"))
+            if name == "modnet" and slots == 3:
+                assert not store.get("mbs:finished")
+
+        log.logger.info.side_effect = check_worker_start
         cli.run_method_workers(synthetic_staggered_worker, {
-            "grabcut": ("grabcut", "birefnet_portrait:started"),
-            "mbs": ("mbs", "grabcut:started"),
+            "grabcut": ("grabcut", "modnet:started"),
+            "mbs": ("mbs", "modnet:started" if slots == 3 else "grabcut:started"),
             "modnet": ("modnet", "mbs:finished"),
-            "birefnet_portrait": ("birefnet_portrait", "modnet:finished"),
-        }, store, log, Mock())
-        assert store.get("modnet:finished")
+            "birefnet_portrait": ("birefnet_portrait", None),
+        }, store, log, Mock(), slots=slots)
         assert store.get("birefnet_portrait:finished")
 
 
-def test_selected_methods_parallelize_photos_and_warm_up_once(cli):
+def test_low_ram_drains_active_method_before_starting_another(cli, tmp_path):
+    from types import SimpleNamespace
+    from _e2_results import journal
+
+    log = SimpleNamespace(logger=Mock(), completed=0, failures=0, active=None)
+    with journal(tmp_path, {}, resume=False) as store:
+        def check_worker_start(_message, name, _pid):
+            if name == "mbs":
+                assert store.get("grabcut:finished")
+
+        log.logger.info.side_effect = check_worker_start
+        cli.run_method_workers(synthetic_staggered_worker, {
+            "grabcut": ("grabcut", None),
+            "mbs": ("mbs", None),
+        }, store, log, Mock(), slots=2, can_overlap=lambda: False)
+        assert store.get("mbs:finished")
+
+
+def test_only_grabcut_parallelizes_photos_and_warms_up_once(cli):
     from collections import Counter
     from threading import Barrier
 
     args = argparse.Namespace(scenario="E2-S3", threads=2)
     performance = {"threads": 2, "warmups": 2}
     assert [cli.configured_photo_workers(args, name, performance)
-            for name in ("grabcut", "mbs", "modnet", "birefnet_portrait")] == [2, 1, 1, 2]
+            for name in ("grabcut", "mbs", "modnet", "birefnet_portrait")] == [2, 1, 1, 1]
     assert cli.configured_photo_workers(argparse.Namespace(scenario="E2-S2"), "grabcut", performance) == 1
     barrier = Barrier(2)
     overhead = Counter()

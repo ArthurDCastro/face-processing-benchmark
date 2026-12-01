@@ -1,7 +1,8 @@
-"""Run classical method groups in isolated processes with two slots and one journal writer."""
+"""Run method groups in isolated processes with one journal writer."""
 
 import logging
 import re
+from collections import deque
 from multiprocessing import get_context
 from multiprocessing.connection import wait
 
@@ -46,12 +47,12 @@ class Relay(logging.Handler):
                                           getattr(record, "completed_stage", False))))
 
 
-def run_method_workers(target, jobs, store, log, register_refiner, *, progress_base=0):
+def run_method_workers(target, jobs, store, log, register_refiner, *, slots=1, can_overlap=None, progress_base=0):
     context = get_context("spawn")
     processes = {}
     active = {}
     started = set()
-    waiting = iter(jobs.items())
+    waiting = deque(jobs.items())
 
     def launch(name, args):
         parent, child = context.Pipe()
@@ -65,11 +66,10 @@ def run_method_workers(target, jobs, store, log, register_refiner, *, progress_b
         log.logger.info("%s | WORKER START | PID=%s", name, process.pid)
 
     def fill_slots():
-        while len(active) < 2:
-            job = next(waiting, None)
-            if job is None:
+        while waiting and len(active) < slots:
+            if active and (waiting[0][0] == "birefnet_portrait" or can_overlap is not None and not can_overlap()):
                 break
-            launch(*job)
+            launch(*waiting.popleft())
 
     try:
         fill_slots()
